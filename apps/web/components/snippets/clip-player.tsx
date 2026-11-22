@@ -554,9 +554,9 @@ export function EdgeEditor({
   onCommit: (ms: number) => void
   onNudge: (deltaMs: number) => void
   variant?: 'full' | 'inline'
-  /** "full" only: laid out right to left (+1s, +.1, −.1, −1s, field, label)
-   *  and ending at the right edge, the mirror image of the In group. Each
-   *  button does what it does unmirrored. */
+  /** Laid out right to left, the mirror image of the In group: "full" is
+   *  +1s, +.1, −.1, −1s, field, label and ends at the right edge; "inline"
+   *  is +, field, −, label. Each button does what it does unmirrored. */
   mirrored?: boolean
 }) {
   const [text, setText] = React.useState(formatClipTime(valueMs))
@@ -626,16 +626,22 @@ export function EdgeEditor({
         {sign > 0 ? <Plus className={CLIP_ICON_3_5} /> : <Minus className={CLIP_ICON_3_5} />}
       </button>
     )
+    const name = (
+      <span data-edge-label="" className={cn('text-2xs text-text-tertiary', mirrored ? 'ml-0.5' : 'mr-0.5')}>
+        {label}
+      </span>
+    )
     return (
-      <div className="flex items-center">
-        <span className="mr-0.5 text-2xs text-text-tertiary">{label}</span>
-        {step(-1)}
+      <div data-testid={`edge-inline-${label.toLowerCase()}`} className="flex items-center">
+        {!mirrored && name}
+        {step(mirrored ? 1 : -1)}
         {field(
           // Seven characters ("77:17.0") at 12 px mono; touch screens set
           // every field in 16 px (globals.css, no iOS zoom), so wider there.
           'h-[calc(2rem*var(--clip-scale,1))] hover-none:h-[calc(2.5rem*var(--clip-scale,1))] w-[3.625rem] hover-none:w-[4.75rem] rounded bg-transparent px-0.5 text-center font-mono text-xs tabular-nums text-text-primary hover:bg-bg-hover focus:bg-bg-primary focus:outline-none focus:ring-1 focus:ring-border-focus',
         )}
-        {step(1)}
+        {step(mirrored ? -1 : 1)}
+        {mirrored && name}
       </div>
     )
   }

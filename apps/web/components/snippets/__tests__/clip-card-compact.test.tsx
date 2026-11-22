@@ -170,7 +170,8 @@ describe('closed card layout', () => {
     render(<Harness clip={{ ...base, topics: ['climate'], viral_score: 0.5 }} />)
     const details = screen.getByTestId('clip-details')
     const box = screen.getByTestId('clip-quote')
-    const quote = within(box).getByText(/Something said\./)
+    const quote = within(box).getByRole('region', { name: 'Clip quote' })
+    expect(quote).toHaveTextContent('Something said.')
     // Last in the details, after the topics and the badges, and the flexible part of a column.
     expect(details.lastElementChild).toBe(box)
     expect(classes(details)).toEqual(expect.arrayContaining(['flex', 'flex-col']))
@@ -178,10 +179,10 @@ describe('closed card layout', () => {
     expect(follows(screen.getByTestId('clip-badges'), box)).toBe(true)
     expect(classes(box)).toEqual(expect.arrayContaining(['relative', 'flex-1', 'min-h-0']))
     // Beside the frame: placed over the whole box (so it never makes the card
-    // taller), cut off rather than clamped to a fixed number of lines.
+    // taller), scrolling inside rather than clamped to a fixed number of lines.
     expect(classes(quote)).toEqual(
       // text-xs times the text size (clip-display.ts).
-      expect.arrayContaining(['overflow-hidden', 'clip-wide:absolute', 'clip-wide:inset-0', 'clip-wide:max-h-none', CLIP_FONT_XS]),
+      expect.arrayContaining(['overflow-y-auto', 'clip-wide:absolute', 'clip-wide:inset-0', 'clip-wide:max-h-none', CLIP_FONT_XS]),
     )
     expect(quote.className).not.toMatch(/line-clamp/)
   })

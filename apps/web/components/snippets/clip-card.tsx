@@ -1062,8 +1062,10 @@ export const ClipCard = React.memo(function ClipCard(props: ClipCardProps) {
                 </div>
               </div>
             ) : (
-              // One row (it wraps only in a card at its very narrowest).
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="clip-inout">
+              // One row, In at the left and Out its mirror image flush right,
+              // as on the opened card. Too narrow for both (a card at its
+              // very narrowest): Out wraps below, still at the right.
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1" data-testid="clip-inout">
                 <EdgeEditor
                   variant="inline"
                   label="In"
@@ -1071,13 +1073,16 @@ export const ClipCard = React.memo(function ClipCard(props: ClipCardProps) {
                   onCommit={(ms) => applyRange(moveEdge(rangeRef.current, 'in', ms, durationMs), 'in')}
                   onNudge={(d) => nudge('in', d)}
                 />
-                <EdgeEditor
-                  variant="inline"
-                  label="Out"
-                  valueMs={range.end_ms}
-                  onCommit={(ms) => applyRange(moveEdge(rangeRef.current, 'out', ms, durationMs), 'out')}
-                  onNudge={(d) => nudge('out', d)}
-                />
+                <div className="ml-auto" data-testid="clip-inout-out">
+                  <EdgeEditor
+                    variant="inline"
+                    label="Out"
+                    mirrored
+                    valueMs={range.end_ms}
+                    onCommit={(ms) => applyRange(moveEdge(rangeRef.current, 'out', ms, durationMs), 'out')}
+                    onNudge={(d) => nudge('out', d)}
+                  />
+                </div>
               </div>
             )
           ) : (
@@ -1184,43 +1189,65 @@ export const ClipCard = React.memo(function ClipCard(props: ClipCardProps) {
 
 // ─── Small pieces ─────────────────────────────────────────────────────────────
 
-/** The fade under a quote that does not fit. */
-const QUOTE_FADE = 'linear-gradient(to bottom, #000 calc(100% - 1.5em), transparent)'
+/** The fade under a quote while more of it is below (a mask, so the text
+ *  itself fades whatever the background). */
+export const QUOTE_FADE_CLASS =
+  '[mask-image:linear-gradient(to_bottom,#000_calc(100%-1.5em),transparent)] [-webkit-mask-image:linear-gradient(to_bottom,#000_calc(100%-1.5em),transparent)]'
 
 /**
  * The closed card's quote. Side by side with the frame it fills whatever the
  * details row has left (absolutely placed, so the text never makes the card
- * taller than the frame); stacked, it shows up to three lines. Either way as
- * many lines as fit, with a soft fade at the bottom when some do not.
+ * taller than the frame); stacked, it shows up to three lines. What does not
+ * fit scrolls inside the box (never the page: overscroll is contained), with
+ * a soft fade at the bottom while more is below. Text that fits shows no
+ * fade and no scrollbar.
  */
 function ClipQuote({ quote }: { quote: string }) {
-  const ref = React.useRef<HTMLQuoteElement>(null)
+  const ref = React.useRef<HTMLDivElement>(null)
   const [overflowing, setOverflowing] = React.useState(false)
+  const [moreBelow, setMoreBelow] = React.useState(false)
+  const check = React.useCallback(() => {
+    const el = ref.current
+    if (!el) return
+    const over = el.scrollHeight > el.clientHeight + 1
+    setOverflowing(over)
+    setMoreBelow(over && el.scrollTop + el.clientHeight < el.scrollHeight - 1)
+  }, [])
   React.useEffect(() => {
     const el = ref.current
     if (!el) return
-    const check = () => setOverflowing(el.scrollHeight > el.clientHeight + 1)
     check()
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(check)
     ro.observe(el)
+    // The text's own height changes with the text size, not only the box's.
+    if (el.firstElementChild) ro.observe(el.firstElementChild)
     return () => ro.disconnect()
-  }, [quote])
+  }, [quote, check])
   return (
     // At least one line, so a crowded card still shows the start of the quote.
     <div data-testid="clip-quote" className="relative min-h-0 flex-1 clip-wide:min-h-[calc(1.125rem*var(--clip-text,1))]">
-      <blockquote
+      <div
         ref={ref}
-        title={quote}
+        role="region"
+        aria-label="Clip quote"
+        // A tab stop only while there is something to scroll to.
+        tabIndex={overflowing ? 0 : undefined}
+        onScroll={check}
+        data-testid="clip-quote-scroll"
         data-overflowing={overflowing || undefined}
-        style={overflowing ? { maskImage: QUOTE_FADE, WebkitMaskImage: QUOTE_FADE } : undefined}
         className={cn(
-          'max-h-[4.5em] overflow-hidden border-l-2 border-border pl-2.5 leading-normal text-text-secondary clip-wide:absolute clip-wide:inset-0 clip-wide:max-h-none',
+          'max-h-[4.5em] overflow-y-auto overflow-x-hidden overscroll-contain rounded-sm border-l-2 border-border pl-2.5 pr-1 leading-normal text-text-secondary clip-wide:absolute clip-wide:inset-0 clip-wide:max-h-none',
+          // Chrome and Safari draw the 6 px bar from globals.css; setting
+          // scrollbar-width there would replace it with their wider one.
+          'supports-[not_selector(::-webkit-scrollbar)]:[scrollbar-width:thin]',
+          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
           CLIP_FONT_XS,
+          moreBelow && QUOTE_FADE_CLASS,
         )}
       >
-        &ldquo;{quote}&rdquo;
-      </blockquote>
+        <blockquote title={quote}>&ldquo;{quote}&rdquo;</blockquote>
+      </div>
     </div>
   )
 }
