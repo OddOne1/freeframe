@@ -99,7 +99,8 @@ beforeEach(async () => {
     if (path === `/projects/${PROJECT_ID}`) return { id: PROJECT_ID, name: 'Demo' }
     throw new Error(`unexpected GET ${path}`)
   })
-  // Opening a card scrolls it into view; jsdom has no scrolling.
+  // jsdom has no scrollIntoView. Opening a card no longer scrolls
+  // (clip-grid-motion.test.tsx checks that); this keeps a stray call harmless.
   Element.prototype.scrollIntoView = vi.fn()
 })
 

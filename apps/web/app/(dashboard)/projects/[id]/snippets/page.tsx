@@ -48,6 +48,7 @@ import {
 } from "@/lib/snippet-card";
 import { ClipCard, type ClipCardController } from "@/components/snippets/clip-card";
 import { ClipGrid } from "@/components/snippets/clip-grid";
+import { animateClipLayout } from "@/components/snippets/clip-grid-motion";
 import { clipDisplayVars } from "@/components/snippets/clip-display";
 import { ClipDisplayControls } from "@/components/snippets/clip-display-controls";
 import { HideConfirmBody, SnippetFilesTab } from "@/components/snippets/snippet-files-tab";
@@ -158,34 +159,6 @@ type UndoEntry =
   | { kind: "hide"; id: number; assetId: string; assetName: string; message: string };
 
 const UNDO_TOAST_MS = 7000;
-
-function prefersReducedMotion(): boolean {
-  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
-}
-
-/**
- * Opening or closing a card reflows the grid; this slides every card from
- * where it was to where it lands (FLIP: measure, change, measure, animate
- * the difference), so the eye can follow the cards that moved.
- */
-function flipCards(update: () => void) {
-  const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-clip-key]"));
-  const before = new Map(cards.map((el) => [el, el.getBoundingClientRect()]));
-  flushSync(update);
-  if (prefersReducedMotion()) return;
-  for (const el of cards) {
-    const a = before.get(el);
-    if (!a || !el.isConnected || typeof el.animate !== "function") continue;
-    const b = el.getBoundingClientRect();
-    const dx = a.left - b.left;
-    const dy = a.top - b.top;
-    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
-    el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "translate(0, 0)" }], {
-      duration: 260,
-      easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
-    });
-  }
-}
 
 export default function SnippetsPage() {
   const params = useParams();
@@ -321,23 +294,16 @@ export default function SnippetsPage() {
   const [players] = React.useState(createPlayerGroup);
   const activeKey = React.useSyncExternalStore(players.subscribe, players.active, () => null);
   const [expandedKey, setExpandedKey] = React.useState<string | null>(null);
-  const expandedKeyRef = React.useRef(expandedKey);
-  expandedKeyRef.current = expandedKey;
   const toggleExpand = React.useCallback((key: string) => {
-    const opening = expandedKeyRef.current !== key;
     // Opening a card on the right moves its row-mate below it, and closing
     // puts it back (see ClipGrid): DOM moves that can drop focus, which the
     // toggle and the E shortcut rely on. Put it back where it was.
-    const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    flipCards(() => setExpandedKey(opening ? key : null));
-    if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
-    requestAnimationFrame(() => {
-      const card = document.querySelector<HTMLElement>(`[data-clip-key="${CSS.escape(key)}"]`);
-      if (!card) return;
-      const behavior: ScrollBehavior = prefersReducedMotion() ? "auto" : "smooth";
-      // Opened: its title row at the top of the scroll area. Closed: just kept in view.
-      if (opening) (card.querySelector<HTMLElement>("[data-clip-header]") ?? card).scrollIntoView({ block: "start", behavior });
-      else card.scrollIntoView({ block: "nearest", behavior });
+    // The change animates (clip-grid-motion) and never scrolls: the page
+    // stays where it is, whichever column the card is in.
+    animateClipLayout(() => {
+      const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      flushSync(() => setExpandedKey((cur) => (cur === key ? null : key)));
+      if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
     });
   }, []);
 
@@ -579,7 +545,14 @@ export default function SnippetsPage() {
   const clipsView = (
     // The Clips tab's own container: its two display settings live here as
     // CSS variables and reach nothing outside it (the Files tab included).
-    <div data-testid="clips-view" className="space-y-5" style={clipDisplayVars(clipGridSize, clipTextSize)}>
+    // No scroll anchoring inside it: opening a card moves cards in the DOM and
+    // changes their sizes, and Chrome's anchoring then "corrects" the scroll
+    // position (to the very top, from some positions). The page must stay put.
+    <div
+      data-testid="clips-view"
+      className="space-y-5 [overflow-anchor:none]"
+      style={clipDisplayVars(clipGridSize, clipTextSize)}
+    >
       {/* Search and filters */}
       <div className="space-y-3">
         <div className="flex flex-col gap-2 lg:flex-row lg:items-center">

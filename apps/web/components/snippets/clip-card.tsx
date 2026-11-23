@@ -544,8 +544,7 @@ export const ClipCard = React.memo(function ClipCard(props: ClipCardProps) {
             survives. */}
         <div
           className={cn(
-            // scroll-mt: opening scrolls this row to the top, with the card's edge still showing.
-            'flex min-w-0 scroll-mt-6 items-start gap-1',
+            'flex min-w-0 items-start gap-1',
             expanded ? 'col-span-full' : 'row-start-2 clip-wide:col-start-2 clip-wide:row-start-1',
           )}
           data-testid="clip-header"
