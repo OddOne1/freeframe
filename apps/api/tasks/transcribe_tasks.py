@@ -278,6 +278,10 @@ def _snippet_settings_for(db, asset):
     In scope: the project has settings with `enabled`, and the asset sits in
     the source folder or below it (no source folder = the whole project).
     """
+    # A satellite server never runs SocialSnippet (services/sync_role.py).
+    from ..services.sync_role import is_satellite
+    if is_satellite(db):
+        return None
     row = (
         db.query(SnippetProjectSettings)
         .filter(SnippetProjectSettings.project_id == asset.project_id)

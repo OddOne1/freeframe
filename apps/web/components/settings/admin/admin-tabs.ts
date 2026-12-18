@@ -1,5 +1,5 @@
 /**
- * The five tabs of the Admin area, in order (§229).
+ * The tabs of the Admin area, in order (§229; Server sync added later).
  *
  * A plain module with no React in it, so the tab strip, the page and the
  * tests all read the SAME list — including `DEFAULT_ADMIN_TAB` and the
@@ -26,6 +26,7 @@ export type AdminTabValue =
   | 'security'
   | 'email'
   | 'branding'
+  | 'sync'
 
 export const ADMIN_TABS: AdminTabDef[] = [
   {
@@ -61,6 +62,12 @@ export const ADMIN_TABS: AdminTabDef[] = [
     label: 'Branding',
     title: 'Branding',
     description: 'Customize your workspace name, logo, and colors.',
+  },
+  {
+    value: 'sync',
+    label: 'Server sync',
+    title: 'Server sync',
+    description: 'Back a travelling server up to a primary, one verified file at a time.',
   },
 ]
 

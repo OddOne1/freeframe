@@ -19,6 +19,9 @@ class SnippetSettingsOut(BaseModel):
     export_retention_days: Optional[int] = None
     export_aspect: str
     caption_font: Optional[str] = None
+    # False on a satellite server, where SocialSnippet is switched off
+    # (docs/server-sync.md). The web app hides the entry entirely then.
+    available: bool = True
 
 
 class SnippetSettingsPatch(BaseModel):

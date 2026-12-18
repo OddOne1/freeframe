@@ -388,10 +388,26 @@ def test_settings_read_by_any_member_and_hidden_from_outsiders(db, world, api):
     r = api.as_(world.viewer).get(f"/projects/{world.A.id}/snippet/settings")
     assert r.status_code == 200
     assert r.json() == {"enabled": True, "source_folder_id": None, "export_retention_days": 30,
-                        "export_aspect": "9:16", "caption_font": None}
+                        "export_aspect": "9:16", "caption_font": None, "available": True}
     assert api.as_(world.outsider).get(f"/projects/{world.A.id}/snippet/settings").status_code == 404
     assert api.as_(world.owner).get(f"/projects/{uuid.uuid4()}/snippet/settings").status_code == 404
     assert api.as_(world.admin).get(f"/projects/{world.A.id}/snippet/settings").status_code == 200
+
+
+def test_a_satellite_server_switches_socialsnippet_off(db, world, api):
+    """docs/server-sync.md — a travelling server paired with a primary does
+    not run SocialSnippet, whatever a project's stored settings say."""
+    from apps.api.models.sync import SyncPeer, SyncPeerRole, SyncPeerStatus
+    db.add(SyncPeer(role=SyncPeerRole.primary, status=SyncPeerStatus.active, name="Main",
+                    base_url="https://main.example/api", public_key="x" * 68,
+                    remote_peer_id=uuid.uuid4()))
+    db.commit()
+    r = api.as_(world.owner).get(f"/projects/{world.A.id}/snippet/settings")
+    assert r.status_code == 200
+    assert r.json()["enabled"] is False and r.json()["available"] is False
+    r = api.as_(world.owner).patch(f"/projects/{world.A.id}/snippet/settings", json={"enabled": True})
+    assert r.status_code == 409
+    assert api.as_(world.owner).get(f"/projects/{world.A.id}/snippet/speakers").status_code == 409
 
 
 def test_only_the_owner_or_a_superadmin_changes_settings(db, world, api):

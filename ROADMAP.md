@@ -27,6 +27,10 @@ Last updated: 2026-07-31.
 
 Windows port follows once the Mac app is stable across all three phases — not built in parallel from day one.
 
+## Server-to-server backup (satellite → primary)
+
+**Status (2026-12-18): built**, see `docs/server-sync.md`. A travelling server (a small SSD box on a production) is paired once with the main server. Each night it backs its originals up one file at a time, and a file counts as backed up only once both servers compute the same SHA-256 for it. Before anything is sent, the satellite maps each project to an existing or new project and the primary's admin approves it. It resumes after power cuts, and nothing flows back to the satellite. A full two-way mirror for redundancy is deliberately deferred: if it is ever built, it has to mirror everything (comments, approvals, the whole toolset), not just files.
+
 ## Direct editor-to-editor transfer
 
 Two editors sharing files directly instead of always routing through FreeFrame — first version built (December 2026), see `docs/machine-transfers.md`. Everyone signed in to the same FreeFrame server (one server = one company) sees each other's online Macs and can send files machine to machine, on the same network or over the internet. The server only introduces the two machines and carries their signed handshake; file bytes never touch it. WebRTC data channels (libdatachannel) give NAT traversal and DTLS encryption; every handshake is signed by a per-device key, and a one-time safety code rules out a server-in-the-middle. **Changed decision:** this replaces the earlier "internet P2P is out of scope, fall back to uploading through FreeFrame" plan, at the owner's request (2026-12-18). Pairs that can't reach each other directly (strict NAT, corporate firewalls) can opt in to a self-hosted coturn relay, which forwards ciphertext it can't read. Still open: a faster raw-TCP path for 10GbE LANs if the data channel turns out to be the bottleneck, and Windows.
