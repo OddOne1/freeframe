@@ -70,6 +70,8 @@ from ..services.permissions import (
 from ..services.snippet_admin import SnippetAdminError
 from .hls_proxy import create_hls_token, proxy_url_for
 
+from ..services.sync_role import is_satellite
+
 router = APIRouter(tags=["socialsnippet"])
 logger = logging.getLogger(__name__)
 
@@ -256,7 +258,12 @@ def get_snippet_settings(
         _live_project(db, project_id)
     else:
         _require_member(db, project_id, current_user, ProjectRole.viewer)
-    return _settings_out(snippet_admin.current_values(snippet_admin.settings_row(db, project_id)))
+    out = _settings_out(snippet_admin.current_values(snippet_admin.settings_row(db, project_id)))
+    if is_satellite(db):
+        # Switched off on a satellite server, whatever the stored row says.
+        out.enabled = False
+        out.available = False
+    return out
 
 
 @router.patch("/projects/{project_id}/snippet/settings", response_model=SnippetSettingsOut)
@@ -270,6 +277,11 @@ def patch_snippet_settings(
     a whole project's worth would hold the transcription worker for days.
     Use POST /projects/{id}/snippet/process for the files wanted."""
     _require_owner(db, project_id, current_user)
+    if is_satellite(db):
+        raise HTTPException(
+            status_code=409,
+            detail="SocialSnippet is switched off on a satellite server. Use it on the primary.",
+        )
     after = snippet_admin.current_values(snippet_admin.settings_row(db, project_id))
     given = body.model_fields_set
     try:

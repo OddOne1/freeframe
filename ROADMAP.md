@@ -27,6 +27,10 @@ Last updated: 2026-07-31.
 
 Windows port follows once the Mac app is stable across all three phases — not built in parallel from day one.
 
+## Server-to-server backup (satellite → primary)
+
+**Status (2026-12-18): built**, see `docs/server-sync.md`. A travelling server (a small SSD box on a production) is paired once with the main server. Each night it backs its originals up one file at a time, and a file counts as backed up only once both servers compute the same SHA-256 for it. Before anything is sent, the satellite maps each project to an existing or new project and the primary's admin approves it. It resumes after power cuts, and nothing flows back to the satellite. A full two-way mirror for redundancy is deliberately deferred: if it is ever built, it has to mirror everything (comments, approvals, the whole toolset), not just files.
+
 ## Direct editor-to-editor transfer
 
 Two editors sharing files directly instead of always routing through FreeFrame. Same network: the app discovers the other machine and links them directly (mDNS discovery + direct encrypted transfer, the same proven approach the open-source LocalSend app uses — no need to invent this from scratch). Different networks, or no easy direct path: fall back to pushing the file through the FreeFrame server instead, so it always works regardless of network. True internet-wide peer-to-peer (bypassing NATs/firewalls without a relay) is deliberately out of scope — it's unreliable in practice and its own fallback path ends up being "route through a server" anyway, so it doesn't earn its complexity.

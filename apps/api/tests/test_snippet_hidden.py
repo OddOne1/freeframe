@@ -108,10 +108,18 @@ def test_the_migration_follows_edited_at_and_its_id_fits():
 
 
 def test_the_migration_is_the_one_head():
+    """One head, and this migration is on the line to it. (It was the head
+    itself until add_server_sync_tables was stacked on top of it.)"""
     revisions = _revisions()
     referenced = {p for parents in revisions.values() for p in parents}
     heads = sorted(r for r in revisions if r not in referenced)
-    assert heads == [REVISION]
+    assert len(heads) == 1
+    chain, cur = set(), heads[0]
+    while cur and cur not in chain:
+        chain.add(cur)
+        parents = revisions.get(cur) or ()
+        cur = next(iter(parents), None)
+    assert REVISION in chain
 
 
 def test_the_migration_only_adds_and_downgrade_removes_it_all():

@@ -29,6 +29,8 @@ export function SnippetEntry({ projectId, onSelect }: { projectId: string; onSel
   const offerSetup = !settingsError && settings && !settings.enabled && canManage
 
   if (!enabled && !offerSetup) return null
+  // Switched off on a satellite server (docs/server-sync.md).
+  if (settings?.available === false) return null
 
   const row =
     'flex items-center gap-2 px-2 py-1 hover-none:min-h-11 rounded-md text-[13px] cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50'

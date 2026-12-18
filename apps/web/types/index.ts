@@ -1409,9 +1409,11 @@ export interface SnippetSettings {
   export_retention_days: number | null
   export_aspect: SnippetAspect
   caption_font: string | null
+  /** false on a satellite server, where SocialSnippet is switched off. */
+  available?: boolean
 }
 
-export type SnippetSettingsPatch = Partial<SnippetSettings>
+export type SnippetSettingsPatch = Partial<Omit<SnippetSettings, 'available'>>
 
 export interface SnippetProcessResult {
   asset_id: string
