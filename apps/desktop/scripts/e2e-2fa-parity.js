@@ -128,6 +128,9 @@ function startApi() {
           res.end(JSON.stringify(obj));
         };
         const path_ = req.url.split("?")[0];
+        // The sign-in path checks the address answers like FreeFrame
+        // before sending a password to it (server-url.js).
+        if (path_ === "/health") return json({ status: "ok" });
         if (path_ === "/auth/login") {
           return json({
             access_token: "acc", refresh_token: "ref", token_type: "bearer",

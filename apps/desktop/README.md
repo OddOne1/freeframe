@@ -108,6 +108,32 @@ shouldn't have on someone's machine.
 
 Both suites passed on macOS as of 2026-08-10 (52 engine checks, 34 e2e checks). Neither has been run on Windows — there is no Windows implementation of `volumes.js` yet. Nothing has been tested against a real camera card over USB, which is where macOS's removable-volume permission prompt first fires and where slow-device backpressure actually gets stressed.
 
+## Install on your own Mac (open from Applications or the Desktop)
+
+```bash
+cd apps/desktop
+pnpm install
+pnpm install:mac            # → ~/Applications + a Desktop shortcut
+pnpm install:mac --system   # → /Applications instead
+```
+
+`scripts/install-mac.sh` builds for the Mac it runs on (Apple Silicon or Intel), ad-hoc signs the bundle (no Apple account needed), copies it into Applications, registers it with Spotlight/Launchpad and puts a Finder alias on the Desktop. Running it again replaces the installed copy, quitting it first if it is open. A build made locally carries no quarantine flag, so Gatekeeper lets it open without a password. **This is for your own machine only** — anyone else still needs the signed, notarized build described below.
+
+The bundle has the FreeFrame icon (`build-resources/icon.png`, the web app's `logo-icon.png` on `--bg-primary`) and a real application menu: Settings… (⌘,), Show Main Window (⌘1), the standard Edit menu, and Help → Open FreeFrame in Browser / Show Transfer Logs. Launching the app while it is already open brings the existing window forward instead of starting a second copy.
+
+## Security and stability guards
+
+Beyond each window's `contextIsolation` / `sandbox` / no-`nodeIntegration`:
+
+- **Session tokens never touch a command line.** The embedded web view used to receive them as `additionalArguments`, which any process on the Mac can read with `ps`. The preload now asks the main process over IPC, and main answers once, only to the view's top frame, only on the signed-in server's origin — a redirect to another site gets nothing (`webview.js`).
+- **Server field:** plain `http://` is refused unless the host is local or on a private network, so a password is never sent unencrypted over the internet. The address people see in their browser (`frame.yon.studio`) works: the app finds the API at `/api` by probing `/health`, and checks the server answers like FreeFrame before sending a password (`server-url.js`). A failed sign-in leaves the previous server in place.
+- **Links out:** only `https`, `http` and `mailto` are handed to macOS; `file://` and custom schemes are dropped (`hardening.js`).
+- **Navigation:** the app's own windows can't navigate away from their local page, open popups or host `<webview>`s.
+- **Permissions:** camera, microphone, location etc. are denied; the embedded web app gets clipboard write and notifications on its own origin only.
+- **CSP** on all three renderer pages: no remote script, frames, plugins or form posts.
+- **Network timeouts:** API calls give up after 2 minutes instead of hanging the sign-in button forever; concurrent token refreshes share one request.
+- **Crashes:** a crashed renderer (main window or web view) reloads itself; uncaught main-process errors are written to `logs/main-errors.log` instead of a raw stack-trace dialog.
+
 ## Dev setup
 
 ```bash

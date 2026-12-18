@@ -34,6 +34,11 @@ mac:
       arch:
         - universal
   category: public.app-category.video
+  # 1024x1024 PNG; electron-builder turns it into the .icns on the Mac.
+  # Built from apps/web/public/logo-icon.png on the app's own --bg-primary,
+  # so the Dock, Finder and the Desktop alias show FreeFrame rather than
+  # Electron's default atom.
+  icon: build-resources/icon.png
   hardenedRuntime: true
   gatekeeperAssess: false
   entitlements: build-resources/entitlements.mac.plist

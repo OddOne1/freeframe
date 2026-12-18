@@ -613,7 +613,9 @@ function renderAccount() {
     $("ff-logout").disabled = busyWithProjects;
     $("account-busy").hidden = !busyWithProjects;
   } else {
-    $("ff-url").value = ffStatus.baseUrl || "https://frame.yon.studio/api";
+    // Shown the way the browser's address bar shows it; the sign-in path
+    // finds the API under it (server-url.js), so nobody has to know about /api.
+    $("ff-url").value = (ffStatus.baseUrl || "https://frame.yon.studio/api").replace(/\/api\/?$/, "");
   }
 }
 

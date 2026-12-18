@@ -20,7 +20,8 @@
 // considerably worse to use.
 
 const path = require("node:path");
-const { WebContentsView, shell } = require("electron");
+const { WebContentsView, ipcMain } = require("electron");
+const { openExternalSafe } = require("./hardening");
 
 let view = null;
 let attached = false;
@@ -49,6 +50,33 @@ function syncBounds() {
  * after load, because the web app reads them while it boots — see
  * webview-preload.js for the timing argument.
  */
+// HANDOFF, NOT ARGV. The tokens used to ride in as `additionalArguments`,
+// which puts them on the renderer process's command line — readable by any
+// process on the Mac through `ps`, other user accounts included. They are
+// now held here and handed to the preload over IPC, once, and only when
+// the asking frame is the view's own top frame on the FreeFrame origin. A
+// redirect that lands the view somewhere else gets nothing, where before
+// the preload would have written the tokens into that site's storage.
+let pendingTokens = null;
+let expectedOrigin = null;
+
+ipcMain.on("webview:take-session", (event) => {
+  let reply = null;
+  try {
+    const frame = event.senderFrame;
+    const fromView = view && event.sender === view.webContents;
+    const topFrame = frame && !frame.parent;
+    const origin = frame ? new URL(frame.url).origin : null;
+    if (fromView && topFrame && origin === expectedOrigin && pendingTokens) {
+      reply = pendingTokens;
+      pendingTokens = null;
+    }
+  } catch {
+    reply = null;
+  }
+  event.returnValue = reply;
+});
+
 function create(win, { webUrl, accessToken, refreshToken }) {
   view = new WebContentsView({
     webPreferences: {
@@ -56,24 +84,32 @@ function create(win, { webUrl, accessToken, refreshToken }) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      additionalArguments: [
-        `--ff-access=${accessToken || ""}`,
-        `--ff-refresh=${refreshToken || ""}`,
-      ],
     },
   });
+  try { expectedOrigin = new URL(webUrl).origin; } catch { expectedOrigin = null; }
+  pendingTokens = accessToken && refreshToken ? { access: accessToken, refresh: refreshToken } : null;
 
   // Anything that isn't the FreeFrame app opens in the real browser. An
   // OAuth page or a support link should not become a chromeless window
-  // inside a file-copy tool with no address bar to check.
+  // inside a file-copy tool with no address bar to check. Only web and
+  // mail links are handed to the OS: a page asking to open `file://` or a
+  // custom scheme would otherwise launch whatever app claims it.
   view.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url).catch(() => {});
+    openExternalSafe(url);
     return { action: "deny" };
   });
   view.webContents.on("will-navigate", (event, url) => {
     if (!sameOrigin(url, webUrl)) {
       event.preventDefault();
-      shell.openExternal(url).catch(() => {});
+      openExternalSafe(url);
+    }
+  });
+  // A crashed page is reloaded rather than left as a blank rectangle the
+  // user can't do anything with. The tokens are not re-sent; the web app
+  // still has them in its own storage.
+  view.webContents.on("render-process-gone", (_e, details) => {
+    if (details.reason !== "clean-exit" && view) {
+      setTimeout(() => { if (view) view.webContents.reload(); }, 500);
     }
   });
 
@@ -155,6 +191,8 @@ function destroy() {
   view = null;
   ownerWindow = null;
   loadedUrl = null;
+  pendingTokens = null;
+  expectedOrigin = null;
   return { ok: true };
 }
 

@@ -15,7 +15,13 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { app, safeStorage } = require("electron");
 
-const DEFAULT_BASE_URL = "https://frame.yon.studio/api";
+const { DEFAULT_SERVER: DEFAULT_BASE_URL, parseServerInput, resolveServer } = require("./server-url");
+
+// A JSON call to the API that hasn't answered in this long is treated as a
+// network failure. Without a ceiling a server that accepts the connection
+// and then stalls left the sign-in button on "Signing in…" forever. Generous
+// on purpose: completing a large multipart upload is one of these calls.
+const REQUEST_TIMEOUT_MS = 120_000;
 
 let state = {
   baseUrl: DEFAULT_BASE_URL,
@@ -83,6 +89,7 @@ async function rawRequest(method, endpoint, { body, token, headers = {} } = {}) 
       ...headers,
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   return res;
 }
@@ -136,7 +143,19 @@ async function readError(res) {
 }
 
 /** Exchange the refresh token for a new access token. */
-async function refreshAccessToken() {
+// Several calls can hit a 401 at once (a project list, a folder tree and
+// an upload's next part, all after the same idle). They share ONE refresh
+// rather than each minting a token pair of its own.
+let refreshInFlight = null;
+
+function refreshAccessToken() {
+  if (!refreshInFlight) {
+    refreshInFlight = refreshAccessTokenOnce().finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
+}
+
+async function refreshAccessTokenOnce() {
   if (!state.refreshToken) return null;
   let res;
   try {
@@ -241,9 +260,28 @@ async function refreshUser() {
 }
 
 async function login({ email, password, baseUrl }) {
-  if (baseUrl) state.baseUrl = baseUrl.replace(/\/+$/, "");
-  const res = await rawRequest("POST", "/auth/login", { body: { email, password } });
+  // Only a server that DIFFERS from the current one is resolved: the typed
+  // value is normalised (scheme added, `/api` found), plain http to a public
+  // host is refused, and the address is checked to answer like FreeFrame
+  // before a password is sent to it. See server-url.js.
+  const previousBaseUrl = state.baseUrl;
+  const typed = baseUrl ? parseServerInput(baseUrl) : null;
+  if (typed && !(typed.ok && typed.candidates.includes(state.baseUrl))) {
+    const resolved = await resolveServer(baseUrl);
+    if (!resolved.ok) return { ok: false, error: resolved.error };
+    state.baseUrl = resolved.baseUrl;
+  }
+  let res;
+  try {
+    res = await rawRequest("POST", "/auth/login", { body: { email, password } });
+  } catch (err) {
+    state.baseUrl = previousBaseUrl;
+    return { ok: false, error: friendlyNetworkError(err) };
+  }
   if (!res.ok) {
+    // A failed sign-in must not leave the app pointed at a server nobody
+    // ever signed in to.
+    state.baseUrl = previousBaseUrl;
     return { ok: false, error: await readError(res) };
   }
   const data = await res.json();
@@ -271,6 +309,14 @@ async function login({ email, password, baseUrl }) {
   }
 
   return adoptSession(data, { fallbackEmail: email });
+}
+
+function friendlyNetworkError(err) {
+  const name = err && (err.name || (err.cause && err.cause.name));
+  if (name === "TimeoutError" || name === "AbortError") {
+    return "The server took too long to answer. Try again in a moment.";
+  }
+  return "Couldn't reach the server. Check your internet connection and try again.";
 }
 
 // ── Two-factor (§198) ────────────────────────────────────────────────────

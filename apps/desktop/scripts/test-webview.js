@@ -38,8 +38,10 @@ function fakeContents() {
   };
 }
 const opened = [];
+const ipcHandlers = {};
 const fakeElectron = {
   WebContentsView: FakeView,
+  ipcMain: { on: (ch, fn) => { ipcHandlers[ch] = fn; }, handle() {} },
   shell: { openExternal: async (u) => { opened.push(u); } },
   app: { getPath: () => "/tmp/ff-test" },
   safeStorage: { isEncryptionAvailable: () => false },
@@ -98,9 +100,24 @@ console.log("1. Web URL derivation");
     "and shortened by the same amount, so the bottom is not pushed off-screen");
   check(view.webContents.loaded === app, "loading the derived URL");
 
-  check(view.opts.webPreferences.additionalArguments.includes("--ff-access=acc")
-    && view.opts.webPreferences.additionalArguments.includes("--ff-refresh=ref"),
-    "with the desktop's tokens handed to the preload");
+  check(!view.opts.webPreferences.additionalArguments,
+    "the tokens are NOT on the renderer's command line, where `ps` would show them to any process");
+
+  // The handoff: only the view's own top frame, on the FreeFrame origin,
+  // gets the tokens — and only once.
+  const take = (sender, url, parent = null) => {
+    const ev = { sender, senderFrame: { url, parent } };
+    ipcHandlers["webview:take-session"](ev);
+    return ev.returnValue;
+  };
+  check(take({}, `${app}/`) === null, "another webContents asking gets nothing");
+  check(take(view.webContents, "https://evil.example/") === null,
+    "the view asking from a foreign origin (a redirect) gets nothing");
+  check(take(view.webContents, `${app}/`, { url: app }) === null, "a subframe gets nothing");
+  const got = take(view.webContents, `${app}/projects`);
+  check(got && got.access === "acc" && got.refresh === "ref",
+    "the view's top frame on the FreeFrame origin gets the session");
+  check(take(view.webContents, `${app}/projects`) === null, "exactly once");
   check(view.opts.webPreferences.contextIsolation === true
     && view.opts.webPreferences.nodeIntegration === false
     && view.opts.webPreferences.sandbox === true,
@@ -126,8 +143,11 @@ console.log("1. Web URL derivation");
   webview.show(win, { webUrl: app, accessToken: "acc2", refreshToken: "ref2" }, 48);
   check(win.contentView.children[0] !== view,
     "and the next show builds a fresh one rather than resurrecting the logged-out session");
-  check(win.contentView.children[0].opts.webPreferences.additionalArguments.includes("--ff-access=acc2"),
-    "carrying the new session's tokens");
+  {
+    const ev = { sender: win.contentView.children[0].webContents, senderFrame: { url: `${app}/`, parent: null } };
+    ipcHandlers["webview:take-session"](ev);
+    check(ev.returnValue && ev.returnValue.access === "acc2", "carrying the new session's tokens");
+  }
 
   // ── 5. Off-origin navigation leaves the window ──
   console.log("5. External navigation");
@@ -136,6 +156,10 @@ console.log("1. Web URL derivation");
   v2.webContents.handlers["will-navigate"]({ preventDefault: () => { prevented = true; } }, "https://evil.example/");
   check(prevented && opened.includes("https://evil.example/"),
     "an off-origin navigation is blocked here and handed to the real browser");
+  prevented = false;
+  v2.webContents.handlers["will-navigate"]({ preventDefault: () => { prevented = true; } }, "file:///Applications/Calculator.app");
+  check(prevented && !opened.some((u) => u.startsWith("file:")),
+    "but a file:// or custom-scheme URL is blocked and NOT handed to the OS");
   prevented = false;
   v2.webContents.handlers["will-navigate"]({ preventDefault: () => { prevented = true; } }, `${app}/projects/1`);
   check(!prevented, "an in-app navigation is left alone");
@@ -154,8 +178,15 @@ console.log("1. Web URL derivation");
 
   function runPreload(argv, storage = {}, session = {}) {
     const cookies = [];
+    // The preload now asks main over IPC; the fake main answers with what
+    // the old argv carried, so the cases below read the same as before.
+    const arg = (p) => { const h = argv.find((a) => a.startsWith(p)); return h ? h.slice(p.length) : ""; };
+    const access = arg("--ff-access="), refresh = arg("--ff-refresh=");
     const ctx = {
-      process: { argv },
+      require: (m) => (m === "electron"
+        ? { ipcRenderer: { sendSync: () => (access || refresh ? { access, refresh } : null) } }
+        : null),
+      location: { protocol: "https:" },
       localStorage: {
         getItem: (k) => (k in storage ? storage[k] : null),
         setItem: (k, v) => { storage[k] = v; },
