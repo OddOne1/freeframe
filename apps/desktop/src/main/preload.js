@@ -182,6 +182,11 @@ contextBridge.exposeInMainWorld("freeframe", {
   freeframeLogin: (email, password, baseUrl) =>
     ipcRenderer.invoke("freeframe:login", { email, password, baseUrl }),
   freeframeLogout: () => ipcRenderer.invoke("freeframe:logout"),
+  // Password-less sign-in with a code mailed to the user, as on the web.
+  freeframeSendLoginCode: (email, baseUrl) =>
+    ipcRenderer.invoke("freeframe:send-login-code", { email, baseUrl }),
+  freeframeLoginWithCode: (email, code) =>
+    ipcRenderer.invoke("freeframe:login-with-code", { email, code }),
   // §198 — completing or setting up a second factor. Same plain-invoke
   // shape as everything else here; the pending token is just a string the
   // renderer carries between two calls, inert anywhere else.

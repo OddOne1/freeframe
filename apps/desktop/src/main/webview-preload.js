@@ -15,28 +15,31 @@
 // mean something: without the guard, the next click would silently sign
 // the user back in and the logout button would look broken.
 
+const { ipcRenderer } = require("electron");
+
 const ACCESS_KEY = "ff_access_token";
 const REFRESH_KEY = "ff_refresh_token";
 const MARKER = "ff_desktop_sso_injected";
 const WEEK = 60 * 60 * 24 * 7;
 
-function argFor(prefix) {
-  const hit = process.argv.find((a) => a.startsWith(prefix));
-  return hit ? hit.slice(prefix.length) : "";
-}
-
 try {
-  const access = argFor("--ff-access=");
-  const refresh = argFor("--ff-refresh=");
-  // No tokens means the desktop app itself is logged out. Deliberately do
-  // nothing: the embedded app then shows its own login page, which is the
-  // stated design — there is no second login UI in this app.
-  if (access && refresh && !sessionStorage.getItem(MARKER)) {
-    localStorage.setItem(ACCESS_KEY, access);
-    localStorage.setItem(REFRESH_KEY, refresh);
-    document.cookie = `${ACCESS_KEY}=${access}; path=/; max-age=${WEEK}; SameSite=Lax`;
-    document.cookie = `${REFRESH_KEY}=${refresh}; path=/; max-age=${WEEK}; SameSite=Lax`;
-    sessionStorage.setItem(MARKER, "1");
+  // The marker check comes first so a navigation after the first never
+  // even asks. The main process hands the tokens over at most once per
+  // view, and only to this view's top frame on the FreeFrame origin (see
+  // webview.js), so asking from anywhere else just gets null.
+  if (!sessionStorage.getItem(MARKER)) {
+    const tokens = ipcRenderer.sendSync("webview:take-session");
+    // No tokens means the desktop app itself is logged out. Deliberately do
+    // nothing: the embedded app then shows its own login page, which is the
+    // stated design — there is no second login UI in this app.
+    if (tokens && tokens.access && tokens.refresh) {
+      const secure = location.protocol === "https:" ? "; Secure" : "";
+      localStorage.setItem(ACCESS_KEY, tokens.access);
+      localStorage.setItem(REFRESH_KEY, tokens.refresh);
+      document.cookie = `${ACCESS_KEY}=${tokens.access}; path=/; max-age=${WEEK}; SameSite=Lax${secure}`;
+      document.cookie = `${REFRESH_KEY}=${tokens.refresh}; path=/; max-age=${WEEK}; SameSite=Lax${secure}`;
+      sessionStorage.setItem(MARKER, "1");
+    }
   }
 } catch {
   /* A storage failure must not take the page down with it. */

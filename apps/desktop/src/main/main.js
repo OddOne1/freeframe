@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require("electron");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const fs = require("node:fs");
@@ -18,6 +18,7 @@ const { JobQueue } = require("./job-queue");
 const { listAlgorithms, isSupported, DEFAULT_ALGORITHM } = require("./hashers");
 const freeframe = require("./freeframe");
 const { listFilesRecursive, hashFileOnDisk } = require("./copy-engine");
+const hardening = require("./hardening");
 
 const execFileAsync = promisify(execFile);
 
@@ -64,6 +65,26 @@ let jobs = new JobQueue({
 // meant to be re-verified by other tools (§1). This is a plain readable
 // record of what one job did, for a human opening it afterwards.
 const LOG_DIR = () => path.join(app.getPath("userData"), "logs");
+
+// ── Process-wide guards (see hardening.js) ──────────────────────────────
+// Installed before anything else can create a window or throw.
+hardening.installCrashLogging(LOG_DIR);
+hardening.installWebContentsGuards();
+// The e2e harness drives the app over CDP and may run while a copy of the
+// app is already open on the same Mac; it opts out of the single-instance
+// rule, nothing else does.
+const AUTOMATED = process.argv.some((a) => a.startsWith("--remote-debugging-port"));
+const PRIMARY_INSTANCE = AUTOMATED || hardening.ensureSingleInstance(() => showMainWindow());
+
+function showMainWindow() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  } else if (app.isReady()) {
+    createWindow();
+  }
+}
 
 function stampFor(ms) {
   const d = new Date(ms || Date.now());
@@ -432,6 +453,80 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
+
+  // A crashed or killed renderer used to leave a blank window with no way
+  // back short of quitting. Transfers run in this process, not the
+  // renderer, so reloading loses nothing: the page re-reads the job list
+  // and picks the live progress back up.
+  const win = mainWindow;
+  win.webContents.on("render-process-gone", (_e, details) => {
+    if (details.reason === "clean-exit" || win.isDestroyed()) return;
+    setTimeout(() => { if (!win.isDestroyed()) win.webContents.reload(); }, 500);
+  });
+  win.on("closed", () => {
+    // The embedded FreeFrame view belongs to this window; a window opened
+    // later from the Dock must build its own rather than re-parent one
+    // whose host is gone.
+    webview.destroy();
+    if (mainWindow === win) mainWindow = null;
+  });
+}
+
+// ── Application menu ────────────────────────────────────────────────────
+// Electron's default menu said "Electron", had no Settings item and its
+// Help pointed at electronjs.org. This one keeps the standard Edit menu
+// (copy/paste in text fields depend on it) and adds the app's own entries.
+function buildAppMenu() {
+  const isMac = process.platform === "darwin";
+  const webAppUrl = () => freeframe.status().baseUrl.replace(/\/api\/?$/, "");
+  const template = [
+    ...(isMac ? [{
+      label: app.name,
+      submenu: [
+        { role: "about" },
+        { type: "separator" },
+        { label: "Settings…", accelerator: "Cmd+,", click: () => openSettings() },
+        { type: "separator" },
+        { role: "services" },
+        { type: "separator" },
+        { role: "hide" }, { role: "hideOthers" }, { role: "unhide" },
+        { type: "separator" },
+        { role: "quit" },
+      ],
+    }] : []),
+    {
+      label: "File",
+      submenu: [
+        { label: "Show Main Window", accelerator: "CmdOrCtrl+1", click: () => showMainWindow() },
+        ...(isMac ? [] : [{ label: "Settings…", accelerator: "Ctrl+,", click: () => openSettings() }]),
+        { type: "separator" },
+        isMac ? { role: "close" } : { role: "quit" },
+      ],
+    },
+    { role: "editMenu" },
+    {
+      label: "View",
+      submenu: [
+        { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" },
+        { type: "separator" },
+        { role: "togglefullscreen" },
+        ...(app.isPackaged ? [] : [{ type: "separator" }, { role: "reload" }, { role: "toggleDevTools" }]),
+      ],
+    },
+    { role: "windowMenu" },
+    {
+      role: "help",
+      submenu: [
+        { label: "Open FreeFrame in Browser", click: () => hardening.openExternalSafe(webAppUrl()) },
+        { label: "Show Transfer Logs", click: async () => {
+          const dir = LOG_DIR();
+          await fsp.mkdir(dir, { recursive: true }).catch(() => {});
+          shell.openPath(dir);
+        } },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
 // IPC: renderer asks for the current volume list, main process does the
@@ -558,7 +653,9 @@ function broadcast(channel, payload) {
 const { createPeersService } = require("./peers-service");
 let peers = null;
 
-ipcMain.handle("settings:open", async (_e, { tab } = {}) => {
+ipcMain.handle("settings:open", async (_e, { tab } = {}) => openSettings(tab));
+
+function openSettings(tab) {
   if (settingsWindow && !settingsWindow.isDestroyed()) {
     settingsWindow.focus();
     // Focusing an already-open window is not enough when the caller asked
@@ -588,7 +685,7 @@ ipcMain.handle("settings:open", async (_e, { tab } = {}) => {
   }
   settingsWindow.on("closed", () => { settingsWindow = null; });
   return { ok: true };
-});
+}
 
 // ── Embedded FreeFrame web view (§60b) ───────────────────────────────────
 
@@ -817,6 +914,37 @@ ipcMain.handle("freeframe:login", async (_e, { email, password, baseUrl } = {}) 
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
+});
+
+// Email sign-in code: the web login's password-less path. The result has
+// the same shape as freeframe:login's, 2FA challenge included.
+ipcMain.handle("freeframe:send-login-code", async (_e, { email, baseUrl } = {}) => {
+  if (typeof email !== "string" || !email.trim()) return { ok: false, error: "Enter your email address" };
+  try {
+    return await freeframe.sendLoginCode({ email: email.trim(), baseUrl });
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+ipcMain.handle("freeframe:login-with-code", async (_e, { email, code } = {}) => {
+  if (typeof email !== "string" || typeof code !== "string") {
+    return { ok: false, error: "Email and code are required" };
+  }
+  try {
+    const res = await freeframe.loginWithCode({ email: email.trim(), code: code.trim() });
+    if (res && res.ok && !res.requiresTwoFactor) broadcast("account:changed", freeframe.status());
+    return res;
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+// The server ended the session (password or 2FA changed elsewhere, account
+// deactivated). Every window re-renders as signed out, with the reason, and
+// the embedded web page holding that same dead session goes too.
+freeframe.setOnSessionEnded(() => {
+  webview.destroy();
+  broadcast("account:changed", freeframe.status());
 });
 
 // ── Two-factor (§198) ────────────────────────────────────────────────────
@@ -2388,6 +2516,15 @@ ipcMain.handle("dialog:classify-paths", async (_event, { paths } = {}) =>
 );
 
 app.whenReady().then(async () => {
+  // A second launch hands over to the running copy and quits; it must not
+  // flash a window of its own on the way out.
+  if (!PRIMARY_INSTANCE) return;
+  // Permissions for the embedded web app are scoped to the server the
+  // desktop is signed in to, read live so a change of server applies.
+  hardening.installPermissionHandlers(() => {
+    try { return new URL(freeframe.status().baseUrl).origin; } catch { return null; }
+  });
+  buildAppMenu();
   createWindow();
   startVolumeWatcher();
   // Restores a previous session from the OS keychain, if there is one.

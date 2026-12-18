@@ -613,7 +613,12 @@ function renderAccount() {
     $("ff-logout").disabled = busyWithProjects;
     $("account-busy").hidden = !busyWithProjects;
   } else {
-    $("ff-url").value = ffStatus.baseUrl || "https://frame.yon.studio/api";
+    // Shown the way the browser's address bar shows it; the sign-in path
+    // finds the API under it (server-url.js), so nobody has to know about /api.
+    $("ff-url").value = (ffStatus.baseUrl || "https://frame.yon.studio/api").replace(/\/api\/?$/, "");
+    // The server ended the session (password or 2FA changed elsewhere):
+    // say so, the way the web app's sign-out notice does.
+    if (ffStatus.signedOutReason) setLoginError(ffStatus.signedOutReason);
   }
 }
 
@@ -644,23 +649,66 @@ $("ff-submit").addEventListener("click", async () => {
     // was stored by main in this case, so there is no half-signed-in state
     // to unwind: either the challenge completes or we are exactly where we
     // started.
-    if (res.requiresTwoFactor) {
-      const done = await runTwoFactorChallenge(res);
-      if (!done) {
-        showAccountPanel(null);
-        setLoginError("Sign-in needs your second factor to finish.");
-        return;
-      }
-    }
-
-    ffStatus = await window.freeframe.freeframeStatus();
-    showAccountPanel(null);
-    renderAccount();
-    await loadProjectsForHideList();
+    await finishSignIn(res);
   } finally {
     btn.disabled = false; btn.textContent = "Sign in";
   }
 });
+// A sign-in or a server-side sign-out that this window did not run.
+window.freeframe.onAccountChanged((st) => {
+  ffStatus = st || { loggedIn: false };
+  renderAccount();
+});
+
+// Finishing any sign-in, by password or by emailed code: the same 2FA
+// gate and the same tail, so the two paths can't drift.
+async function finishSignIn(res) {
+  if (res.requiresTwoFactor) {
+    const done = await runTwoFactorChallenge(res);
+    if (!done) {
+      showAccountPanel(null);
+      setLoginError("Sign-in needs your second factor to finish.");
+      return false;
+    }
+  }
+  ffStatus = await window.freeframe.freeframeStatus();
+  showAccountPanel(null);
+  renderAccount();
+  await loadProjectsForHideList();
+  return true;
+}
+
+$("ff-code-login").addEventListener("click", async () => {
+  const email = $("ff-email").value.trim();
+  const baseUrl = $("ff-url").value.trim();
+  if (!email) { setLoginError("Enter your email address first."); $("ff-email").focus(); return; }
+  const btn = $("ff-code-login");
+  btn.disabled = true;
+  setLoginError("");
+  try {
+    const sent = await window.freeframe.freeframeSendLoginCode(email, baseUrl);
+    if (!sent || !sent.ok) { setLoginError((sent && sent.error) || "Couldn't send a code."); return; }
+    let error = "";
+    for (;;) {
+      const code = await promptForCode({
+        title: "Check your email",
+        description: `If ${email} has a FreeFrame account, we sent it a 6-digit sign-in code.`,
+        confirmLabel: "Sign in",
+        error,
+        extraLabel: "Resend code",
+        onExtra: () => window.freeframe.freeframeSendLoginCode(email, baseUrl),
+      });
+      if (!code) { showAccountPanel(null); return; }
+      const res = await window.freeframe.freeframeLoginWithCode(email, code);
+      if (!res || !res.ok) { error = (res && res.error) || "That code didn't work."; continue; }
+      await finishSignIn(res);
+      return;
+    }
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 $("ff-pass").addEventListener("keydown", (e) => { if (e.key === "Enter") $("ff-submit").click(); });
 $("ff-email").addEventListener("keydown", (e) => { if (e.key === "Enter") $("ff-pass").focus(); });
 

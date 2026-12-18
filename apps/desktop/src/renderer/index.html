@@ -2,6 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <!-- Content-Security-Policy: this page has the preload bridge to the
+       drives, so nothing may be loaded into it from the network. Inline
+       script is still allowed because the page's own code is inline;
+       remote script, frames, plugins and form posts are not. Project
+       posters come from the signed-in server, hence https: on img-src. -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'" />
   <title>FreeFrame Desktop (name TBD)</title>
   <!-- Canonical colors from packages/design-tokens, copied here by
        scripts/sync-tokens.js on predev/prebuild. Generated + gitignored —
@@ -4860,6 +4867,9 @@
         updateAccountUi();
         if (!ffStatus.loggedIn) {
           ffProjects = [];
+          // Signed out by the SERVER, not by a click here: bring up the
+          // account tab, which explains why and offers to sign in again.
+          if (ffStatus.signedOutReason) window.freeframe.openSettingsWindow("account").catch(() => {});
           // Main destroys the embedded view on logout, so leaving the
           // FreeFrame page selected would show a blank window under a tab
           // that is about to disappear.

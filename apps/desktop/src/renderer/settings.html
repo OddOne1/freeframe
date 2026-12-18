@@ -2,6 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <!-- Content-Security-Policy: this page has the preload bridge to the
+       drives, so nothing may be loaded into it from the network. Inline
+       script is still allowed because the page's own code is inline;
+       remote script, frames, plugins and form posts are not. Project
+       posters come from the signed-in server, hence https: on img-src. -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'" />
   <title>Settings</title>
   <link rel="stylesheet" href="tokens.css" />
   <link rel="stylesheet" href="forms.css" />
@@ -428,12 +435,16 @@
         </div>
         <div class="login-field">
           <label for="ff-url">Server</label>
-          <input id="ff-url" type="text" spellcheck="false" />
+          <input id="ff-url" type="text" spellcheck="false" placeholder="frame.yon.studio"
+                 autocapitalize="off" autocomplete="url" />
           <!-- No equivalent on the web login, where the server is wherever
                the page came from. A desktop app has to be told. -->
-          <span class="setting-sub">The FreeFrame instance to sign in to.</span>
+          <span class="setting-sub">The address you open FreeFrame at in your browser, for example frame.yon.studio.</span>
         </div>
         <button id="ff-submit" class="primary">Sign in</button>
+        <!-- The web login's other way in: a 6-digit code by email instead of
+             a password. Needed by invited users who never set one. -->
+        <button id="ff-code-login" class="plain" type="button">Email me a sign-in code instead</button>
       </div>
 
       <div class="setting" id="account-signed-in" hidden>

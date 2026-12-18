@@ -15,7 +15,13 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { app, safeStorage } = require("electron");
 
-const DEFAULT_BASE_URL = "https://frame.yon.studio/api";
+const { DEFAULT_SERVER: DEFAULT_BASE_URL, parseServerInput, resolveServer } = require("./server-url");
+
+// A JSON call to the API that hasn't answered in this long is treated as a
+// network failure. Without a ceiling a server that accepts the connection
+// and then stalls left the sign-in button on "Signing in…" forever. Generous
+// on purpose: completing a large multipart upload is one of these calls.
+const REQUEST_TIMEOUT_MS = 120_000;
 
 let state = {
   baseUrl: DEFAULT_BASE_URL,
@@ -66,6 +72,15 @@ async function loadSession() {
   }
 }
 
+// Set when the SERVER ended the session (a refresh token rejected because
+// the password or 2FA changed, the account was deactivated, or the user
+// signed out everywhere). The web app shows a sign-out notice for the same
+// event; without one here the desktop just looked signed in until the next
+// click failed. Cleared by the next sign-in.
+let signedOutReason = null;
+let onSessionEnded = null;
+function setOnSessionEnded(fn) { onSessionEnded = fn; }
+
 async function clearSession() {
   state = { baseUrl: state.baseUrl, accessToken: null, refreshToken: null, user: null };
   await fsp.unlink(tokenFile()).catch(() => {});
@@ -83,6 +98,7 @@ async function rawRequest(method, endpoint, { body, token, headers = {} } = {}) 
       ...headers,
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   return res;
 }
@@ -136,7 +152,19 @@ async function readError(res) {
 }
 
 /** Exchange the refresh token for a new access token. */
-async function refreshAccessToken() {
+// Several calls can hit a 401 at once (a project list, a folder tree and
+// an upload's next part, all after the same idle). They share ONE refresh
+// rather than each minting a token pair of its own.
+let refreshInFlight = null;
+
+function refreshAccessToken() {
+  if (!refreshInFlight) {
+    refreshInFlight = refreshAccessTokenOnce().finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
+}
+
+async function refreshAccessTokenOnce() {
   if (!state.refreshToken) return null;
   let res;
   try {
@@ -157,7 +185,15 @@ async function refreshAccessToken() {
     // token, and clearing on any non-ok (which this did) meant one bad
     // response at launch silently signed the user out for good — with the
     // token file deleted, so re-launching couldn't recover it either.
-    if (res.status === 401 || res.status === 403) await clearSession();
+    if (res.status === 401 || res.status === 403) {
+      const hadSession = Boolean(state.refreshToken);
+      await clearSession();
+      if (hadSession) {
+        signedOutReason = "You were signed out because your session ended on the server "
+          + "(for example a password or two-factor change). Sign in again to continue.";
+        try { onSessionEnded && onSessionEnded(); } catch { /* notify only */ }
+      }
+    }
     return null;
   }
   const data = await res.json();
@@ -214,6 +250,7 @@ async function apiRequest(method, endpoint, body) {
  * later as "it signs me out when I restart".
  */
 async function adoptSession(tokens, { fallbackEmail } = {}) {
+  signedOutReason = null;
   state.accessToken = tokens.access_token;
   state.refreshToken = tokens.refresh_token;
 
@@ -241,13 +278,38 @@ async function refreshUser() {
 }
 
 async function login({ email, password, baseUrl }) {
-  if (baseUrl) state.baseUrl = baseUrl.replace(/\/+$/, "");
-  const res = await rawRequest("POST", "/auth/login", { body: { email, password } });
+  // Only a server that DIFFERS from the current one is resolved: the typed
+  // value is normalised (scheme added, `/api` found), plain http to a public
+  // host is refused, and the address is checked to answer like FreeFrame
+  // before a password is sent to it. See server-url.js.
+  const previousBaseUrl = state.baseUrl;
+  const server = await useServer(baseUrl);
+  if (!server.ok) return { ok: false, error: server.error };
+  let res;
+  try {
+    res = await rawRequest("POST", "/auth/login", { body: { email, password } });
+  } catch (err) {
+    state.baseUrl = previousBaseUrl;
+    return { ok: false, error: friendlyNetworkError(err) };
+  }
   if (!res.ok) {
+    // A failed sign-in must not leave the app pointed at a server nobody
+    // ever signed in to.
+    state.baseUrl = previousBaseUrl;
     return { ok: false, error: await readError(res) };
   }
   const data = await res.json();
 
+  return loginOutcome(data, email);
+}
+
+/**
+ * What /auth/login and /auth/verify-magic-code both return, handled once —
+ * the same `LoginResponse` the API builds in `_login_outcome` (§193) and
+ * the web handles in one place. A second copy is how one sign-in path
+ * stops asking for the second factor.
+ */
+function loginOutcome(data, email) {
   // §198 — /auth/login answers 200 for BOTH a finished login and a second
   // factor still outstanding (§191's TwoFactorRequiredResponse), so `res.ok`
   // does not mean what this function used to assume. Unpacked blindly, a
@@ -271,6 +333,60 @@ async function login({ email, password, baseUrl }) {
   }
 
   return adoptSession(data, { fallbackEmail: email });
+}
+
+// ── Email sign-in code ───────────────────────────────────────────────────
+//
+// The web login's other half: an email address and a 6-digit code instead
+// of a password. Invited users who never set a password could not sign in
+// to the desktop app at all before this. The server refuses it (403) on
+// instances that require 2FA, and that message is shown as-is.
+
+async function useServer(baseUrl) {
+  const typed = baseUrl ? parseServerInput(baseUrl) : null;
+  if (typed && !(typed.ok && typed.candidates.includes(state.baseUrl))) {
+    const resolved = await resolveServer(baseUrl);
+    if (!resolved.ok) return resolved;
+    state.baseUrl = resolved.baseUrl;
+  }
+  return { ok: true };
+}
+
+async function sendLoginCode({ email, baseUrl }) {
+  const previousBaseUrl = state.baseUrl;
+  const server = await useServer(baseUrl);
+  if (!server.ok) return { ok: false, error: server.error };
+  let res;
+  try {
+    res = await rawRequest("POST", "/auth/send-magic-code", { body: { email, purpose: "login" } });
+  } catch (err) {
+    state.baseUrl = previousBaseUrl;
+    return { ok: false, error: friendlyNetworkError(err) };
+  }
+  if (!res.ok) {
+    state.baseUrl = previousBaseUrl;
+    return { ok: false, error: await readError(res) };
+  }
+  return { ok: true };
+}
+
+async function loginWithCode({ email, code }) {
+  let res;
+  try {
+    res = await rawRequest("POST", "/auth/verify-magic-code", { body: { email, code, purpose: "login" } });
+  } catch (err) {
+    return { ok: false, error: friendlyNetworkError(err) };
+  }
+  if (!res.ok) return { ok: false, error: await readError(res) };
+  return loginOutcome(await res.json(), email);
+}
+
+function friendlyNetworkError(err) {
+  const name = err && (err.name || (err.cause && err.cause.name));
+  if (name === "TimeoutError" || name === "AbortError") {
+    return "The server took too long to answer. Try again in a moment.";
+  }
+  return "Couldn't reach the server. Check your internet connection and try again.";
 }
 
 // ── Two-factor (§198) ────────────────────────────────────────────────────
@@ -455,6 +571,7 @@ function status() {
     loggedIn: Boolean(state.accessToken || state.refreshToken),
     user: state.user,
     baseUrl: state.baseUrl,
+    signedOutReason,
     // Surfaced so the UI can warn rather than silently not persisting.
     encryptionAvailable: (() => {
       try { return safeStorage.isEncryptionAvailable(); } catch { return false; }
@@ -1303,6 +1420,9 @@ module.exports = {
   loadSession,
   clearSession,
   login,
+  sendLoginCode,
+  loginWithCode,
+  setOnSessionEnded,
   adoptSession,
   verifyTwoFactorLogin,
   sendTwoFactorEmailFallback,
