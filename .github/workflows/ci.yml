@@ -295,6 +295,76 @@ jobs:
         working-directory: apps/web
         continue-on-error: true
 
+  # ─── Desktop app ──────────────────────────────────────────────────────────────
+  # The Mac app (apps/desktop) had a test suite nobody ran but whoever
+  # remembered to. Split in two: the node-level tests (copy engine, auth,
+  # uploads, peers, settings) need no window and run on Linux; the e2e
+  # suites launch the real Electron app and drive it over CDP, and parts of
+  # the app (volumes.js: /Volumes, diskutil) only exist on macOS, so they
+  # run on a macOS runner.
+  desktop-unit:
+    name: Desktop Tests (unit)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate tokens and icons
+        run: pnpm run sync
+
+      - name: Run unit tests
+        run: pnpm run test:unit
+
+  desktop-e2e:
+    name: Desktop Tests (macOS e2e)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/desktop
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate tokens and icons
+        run: pnpm run sync
+
+      - name: Run e2e tests
+        run: pnpm run test:e2e:all
+
+      - name: Stop stray Electron processes
+        if: always()
+        run: pnpm run kill-strays
+
   # ─── Docker Build ─────────────────────────────────────────────────────────────
   docker-build:
     name: Docker Build
