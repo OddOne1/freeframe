@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { DM_Sans } from "next/font/google";
+import localFont from "next/font/local";
 import { ToastProvider } from "@/components/shared/toast";
 import { ThemeInitializer } from "@/components/shared/theme-initializer";
 import { FaviconInitializer } from "@/components/shared/favicon-initializer";
@@ -7,11 +7,19 @@ import { ThemeColorsInitializer } from "@/components/shared/theme-colors-initial
 import { fetchSiteSettingsServer, toPublicMediaUrl } from "@/lib/site-settings-server";
 import "./globals.css";
 
-const dmSans = DM_Sans({
-  subsets: ["latin"],
+// DM Sans (SIL OFL 1.1, see fonts/dm-sans/OFL.txt) is shipped with the app
+// instead of fetched from Google Fonts at build time: builds no longer
+// depend on fonts.googleapis.com being reachable, and no third-party font
+// service is involved.
+const dmSans = localFont({
+  src: [
+    { path: "./fonts/dm-sans/dm-sans-latin-400-normal.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/dm-sans/dm-sans-latin-500-normal.woff2", weight: "500", style: "normal" },
+    { path: "./fonts/dm-sans/dm-sans-latin-600-normal.woff2", weight: "600", style: "normal" },
+    { path: "./fonts/dm-sans/dm-sans-latin-700-normal.woff2", weight: "700", style: "normal" },
+  ],
   display: "swap",
   variable: "--font-sans",
-  weight: ["400", "500", "600", "700"],
   preload: true,
 });
 
