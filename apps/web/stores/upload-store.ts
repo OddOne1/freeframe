@@ -132,7 +132,10 @@ const abortControllers: Record<string, AbortController> = {}
 // Manual pause/resume signalling — module-level so it survives independent
 // of any single React render, same pattern as abortControllers above.
 const manualPauseFlags: Record<string, boolean> = {}
-const manualPauseWaiters: Record<string, (() => void) | undefined> = {}
+// A LIST per upload: up to CONCURRENT_PARTS workers park here at once. A
+// single slot meant each worker overwrote the last one's waker, so resume
+// woke only one of them and the rest hung, leaving the upload stuck.
+const manualPauseWaiters: Record<string, Array<() => void> | undefined> = {}
 
 // Speed tracking — module-level for the same reason as the maps above.
 // bytesUploadedMap is the running total of *committed* bytes (a part only
@@ -308,6 +311,78 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+/**
+ * How many FILES upload at once; the rest wait as "Queued".
+ *
+ * Every file used to start the moment it was picked, each with its own
+ * CONCURRENT_PARTS workers, so a 50-file drop opened ~200 requests at once.
+ * A browser sends about six per host at a time (HTTP/1.1) and parks the
+ * rest, so in practice most files sat at 0%, presigned PUTs waited behind
+ * each other, and ordinary API calls from the page (navigation, the live
+ * event stream) queued behind the upload too. Bounding files rather than
+ * parts keeps a single big file exactly as fast as before.
+ */
+const CONCURRENT_FILES = 3
+let fileSlotsActive = 0
+const fileSlotWaiters: Array<() => void> = []
+/** Upload id -> whether it currently holds a slot. Several part workers of
+ *  one upload share it, so they release and re-take it once, not each. */
+const fileSlotHeld: Record<string, boolean> = {}
+const fileSlotReclaim: Record<string, Promise<void> | undefined> = {}
+/** Uploads whose driver has already exited (one small string each). A
+ *  reclaim that lands after that (a worker still parked on pause when
+ *  another one failed) hands the slot straight back instead of leaking it. */
+const fileSlotFinished = new Set<string>()
+
+/** Wait for a file slot. Rejects with AbortError if cancelled while queued,
+ *  which the caller's cancel path already handles. */
+async function acquireFileSlot(signal: AbortSignal): Promise<void> {
+  while (fileSlotsActive >= CONCURRENT_FILES) {
+    if (signal.aborted) throw new DOMException('Upload cancelled', 'AbortError')
+    await new Promise<void>((resolve) => {
+      const wake = () => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      }
+      const onAbort = () => {
+        const i = fileSlotWaiters.indexOf(wake)
+        if (i >= 0) fileSlotWaiters.splice(i, 1)
+        resolve()
+      }
+      fileSlotWaiters.push(wake)
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+  if (signal.aborted) throw new DOMException('Upload cancelled', 'AbortError')
+  fileSlotsActive += 1
+}
+
+function releaseFileSlot(): void {
+  fileSlotsActive = Math.max(0, fileSlotsActive - 1)
+  fileSlotWaiters.shift()?.()
+}
+
+/** After a resume: take a slot back, once per upload however many of its
+ *  part workers are waiting. A resumed file may wait in line again. */
+async function reclaimFileSlot(id: string, signal: AbortSignal): Promise<void> {
+  if (fileSlotHeld[id]) return
+  let pending = fileSlotReclaim[id]
+  if (!pending) {
+    pending = acquireFileSlot(signal).then(() => {
+      if (fileSlotFinished.has(id)) {
+        releaseFileSlot()
+        return
+      }
+      fileSlotHeld[id] = true
+    })
+    fileSlotReclaim[id] = pending
+    void pending.catch(() => {}).finally(() => {
+      if (fileSlotReclaim[id] === pending) delete fileSlotReclaim[id]
+    })
+  }
+  await pending
+}
+
 // Blocks until resumeUpload() is called for this id, or the upload is
 // cancelled. Re-checked in a loop so a pause -> resume -> pause sequence
 // during the same await is handled correctly.
@@ -315,15 +390,18 @@ async function waitWhileManuallyPaused(id: string, signal: AbortSignal): Promise
   while (manualPauseFlags[id]) {
     if (signal.aborted) throw new DOMException('Upload cancelled', 'AbortError')
     await new Promise<void>((resolve, reject) => {
-      const onAbort = () => {
-        manualPauseWaiters[id] = undefined
-        reject(new DOMException('Upload cancelled', 'AbortError'))
-      }
-      signal.addEventListener('abort', onAbort, { once: true })
-      manualPauseWaiters[id] = () => {
+      const wake = () => {
         signal.removeEventListener('abort', onAbort)
         resolve()
       }
+      const onAbort = () => {
+        const list = manualPauseWaiters[id]
+        const i = list ? list.indexOf(wake) : -1
+        if (list && i >= 0) list.splice(i, 1)
+        reject(new DOMException('Upload cancelled', 'AbortError'))
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      ;(manualPauseWaiters[id] ??= []).push(wake)
     })
   }
 }
@@ -339,7 +417,14 @@ async function checkAndWaitManualPause(
 ): Promise<void> {
   if (!manualPauseFlags[id]) return
   updateFile(id, { status: 'paused', pauseReason: 'manual', error: undefined })
+  // A paused file gives its slot to the next queued one, so pausing three
+  // files does not stall a whole batch behind them.
+  if (fileSlotHeld[id]) {
+    fileSlotHeld[id] = false
+    releaseFileSlot()
+  }
   await waitWhileManuallyPaused(id, controller.signal)
+  await reclaimFileSlot(id, controller.signal)
   updateFile(id, { status: 'uploading', pauseReason: undefined })
 }
 
@@ -548,6 +633,7 @@ export function isMediaFile(file: File): boolean {
   )
 }
 
+
 // Shared chunked-upload driver used by both startUpload and
 // startVersionUpload. Handles: part-by-part upload with progress, manual
 // pause/resume (via manualPauseFlags), and automatic retry-with-backoff on
@@ -584,6 +670,9 @@ async function runChunkedUpload(params: {
   let speedInterval: ReturnType<typeof setInterval> | undefined
 
   try {
+    // Stays 'pending' (shown as Queued) until a slot frees up.
+    await acquireFileSlot(controller.signal)
+    fileSlotHeld[id] = true
     updateFile(id, { status: 'uploading' })
 
     // §213 — parts the server already holds, when this is a resume.
@@ -850,6 +939,11 @@ async function runChunkedUpload(params: {
       // parts until something reaps them (§215).
     }
   } finally {
+    // Released before processing is polled: a file the server is
+    // transcoding no longer uses the browser's connections.
+    if (fileSlotHeld[id]) releaseFileSlot()
+    delete fileSlotHeld[id]
+    fileSlotFinished.add(id)
     if (speedInterval) clearInterval(speedInterval)
     delete bytesUploadedMap[id]
     delete speedSamples[id]
@@ -1252,9 +1346,9 @@ const storeCreator: StateCreator<UploadStore, [['zustand/persist', unknown]]> = 
 
   resumeUpload: (fileId) => {
     manualPauseFlags[fileId] = false
-    const wake = manualPauseWaiters[fileId]
+    const waiters = manualPauseWaiters[fileId] ?? []
     manualPauseWaiters[fileId] = undefined
-    wake?.()
+    for (const wake of waiters) wake()
     set((s) => ({
       files: s.files.map((f) =>
         f.id === fileId && f.status === 'paused' && f.pauseReason === 'manual'
