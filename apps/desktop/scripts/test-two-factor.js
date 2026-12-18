@@ -363,6 +363,55 @@ const ME = { email: "u@example.com", two_factor_enabled: true, two_factor_method
       "a server refusal is reported, not thrown", JSON.stringify(failed));
   }
 
+  console.log("\n13. Email sign-in code meets the same 2FA gate as a password");
+  {
+    signedOut();
+    let calls = server({ "/auth/send-magic-code": json({ message: "sent", email: "u@example.com" }) });
+    const sent = await freeframe.sendLoginCode({ email: "u@example.com" });
+    check(sent.ok === true && calls[0].body.purpose === "login", "a login code is requested with purpose=login");
+
+    signedOut();
+    server({ "/auth/verify-magic-code": json(CHALLENGE) });
+    const challenged = await freeframe.loginWithCode({ email: "u@example.com", code: "123456" });
+    check(challenged.ok && challenged.requiresTwoFactor && challenged.pendingToken === "pending-abc",
+      "an enrolled account is still asked for its second factor");
+    check(freeframe.status().loggedIn === false, "and nothing is signed in until it is given");
+
+    signedOut();
+    server({ "/auth/verify-magic-code": json(TOKENS), "/auth/me": json(ME) });
+    const done = await freeframe.loginWithCode({ email: "u@example.com", code: "123456" });
+    check(done.ok && !done.requiresTwoFactor && freeframe.status().loggedIn, "no 2FA: the code signs in");
+
+    signedOut();
+    server({ "/auth/verify-magic-code": json({ detail: "Invalid or expired code" }, 401) });
+    const bad = await freeframe.loginWithCode({ email: "u@example.com", code: "000000" });
+    check(!bad.ok && /Invalid/.test(bad.error), "a wrong code reports the server's reason");
+
+    signedOut();
+    server({ "/auth/send-magic-code": json({ detail: "Sign-in codes are turned off" }, 403) });
+    const refused = await freeframe.sendLoginCode({ email: "u@example.com" });
+    check(!refused.ok && /turned off/.test(refused.error),
+      "an instance that requires 2FA refuses codes, and the reason is shown");
+  }
+
+  console.log("\n14. A session the server revoked signs out visibly");
+  {
+    signedIn();
+    let ended = 0;
+    freeframe.setOnSessionEnded(() => { ended++; });
+    freeframe.__setState({ accessToken: null });
+    server({ "/auth/refresh": json({ detail: "Invalid refresh token" }, 401) });
+    await freeframe.refreshAccessToken();
+    const st = freeframe.status();
+    check(!st.loggedIn && ended === 1, "a rejected refresh clears the session and notifies the app once");
+    check(typeof st.signedOutReason === "string" && st.signedOutReason.length > 0,
+      "with a reason the sign-in screen shows");
+    server({ "/auth/login": json(TOKENS), "/auth/me": json(ME) });
+    await freeframe.login({ email: "u@example.com", password: "pw" });
+    check(freeframe.status().signedOutReason === null, "the next sign-in clears the notice");
+    freeframe.setOnSessionEnded(null);
+  }
+
   global.fetch = realFetch;
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(`\n${fail === 0 ? "ALL PASS" : fail + " FAILED"}`);

@@ -908,6 +908,37 @@ ipcMain.handle("freeframe:login", async (_e, { email, password, baseUrl } = {}) 
   }
 });
 
+// Email sign-in code: the web login's password-less path. The result has
+// the same shape as freeframe:login's, 2FA challenge included.
+ipcMain.handle("freeframe:send-login-code", async (_e, { email, baseUrl } = {}) => {
+  if (typeof email !== "string" || !email.trim()) return { ok: false, error: "Enter your email address" };
+  try {
+    return await freeframe.sendLoginCode({ email: email.trim(), baseUrl });
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+ipcMain.handle("freeframe:login-with-code", async (_e, { email, code } = {}) => {
+  if (typeof email !== "string" || typeof code !== "string") {
+    return { ok: false, error: "Email and code are required" };
+  }
+  try {
+    const res = await freeframe.loginWithCode({ email: email.trim(), code: code.trim() });
+    if (res && res.ok && !res.requiresTwoFactor) broadcast("account:changed", freeframe.status());
+    return res;
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+// The server ended the session (password or 2FA changed elsewhere, account
+// deactivated). Every window re-renders as signed out, with the reason, and
+// the embedded web page holding that same dead session goes too.
+freeframe.setOnSessionEnded(() => {
+  webview.destroy();
+  broadcast("account:changed", freeframe.status());
+});
+
 // ── Two-factor (§198) ────────────────────────────────────────────────────
 //
 // Thin wrappers, same shape as freeframe:login above: the client module

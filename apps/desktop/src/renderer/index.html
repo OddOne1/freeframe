@@ -4785,6 +4785,9 @@
         updateAccountUi();
         if (!ffStatus.loggedIn) {
           ffProjects = [];
+          // Signed out by the SERVER, not by a click here: bring up the
+          // account tab, which explains why and offers to sign in again.
+          if (ffStatus.signedOutReason) window.freeframe.openSettingsWindow("account").catch(() => {});
           // Main destroys the embedded view on logout, so leaving the
           // FreeFrame page selected would show a blank window under a tab
           // that is about to disappear.
