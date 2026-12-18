@@ -212,6 +212,9 @@ services:
     volumes:
       - ./apps/web:/app
       - web_node_modules:/app/node_modules
+      # apps/web depends on file:../../packages/design-tokens; from /app
+      # that resolves to /packages, so mount it there.
+      - ./packages:/packages:ro
     command: sh -c "npm install && npx next dev --hostname 0.0.0.0"
     depends_on:
       - api

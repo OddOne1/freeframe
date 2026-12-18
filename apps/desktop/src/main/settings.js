@@ -59,6 +59,13 @@ const DEFAULTS = Object.freeze({
   // the thing a user sees when a resume needs a decision (a changed source,
   // a parked job).
   autoResumeUploads: true,
+  // Direct machine transfers. Visible = this Mac announces itself to
+  // colleagues on the same FreeFrame server (and can send/receive at all).
+  // The relay is opt-in: it routes the (still end-to-end encrypted) bytes
+  // through the server's TURN relay when no direct path exists.
+  peerVisible: true,
+  peerAllowRelay: false,
+  peerReceiveDir: "",
 });
 
 /** "HH:MM", 24-hour, or the default. A malformed value here would shift
@@ -137,6 +144,9 @@ function normalize(raw) {
     // the shape that silently disabled the finalized checksum pass for
     // everyone who had enabled it (§103's own note above).
     if (raw.autoResumeUploads === false) out.autoResumeUploads = false;
+    if (raw.peerVisible === false) out.peerVisible = false;
+    if (raw.peerAllowRelay === true) out.peerAllowRelay = true;
+    if (typeof raw.peerReceiveDir === "string" && path.isAbsolute(raw.peerReceiveDir)) out.peerReceiveDir = raw.peerReceiveDir;
     out.hiddenVolumeNames = normalizeIdList(raw.hiddenVolumeNames);
     out.hiddenProjectIds = normalizeIdList(raw.hiddenProjectIds);
   }

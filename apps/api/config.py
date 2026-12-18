@@ -434,4 +434,23 @@ class Settings(BaseSettings):
     # an admin can retry it from Settings -> Admin -> Server sync.
     sync_max_attempts: int = 5
 
+    # ── Direct machine-to-machine transfers (desktop app) ───────────────
+    #
+    # The server's role is discovery and signaling only: file bytes go
+    # peer-to-peer over WebRTC data channels (DTLS-encrypted end to end).
+    # STUN/TURN are self-hosted (coturn, see docker-compose `relay`
+    # profile); nothing here defaults to a third-party hosted service.
+    peer_transfers_enabled: bool = True
+    # Comma-separated, e.g. "stun:turn.example.com:3478".
+    peer_stun_urls: str = ""
+    # Comma-separated, e.g. "turn:turn.example.com:3478?transport=udp,
+    # turns:turn.example.com:5349". Empty = no relay offered at all.
+    peer_turn_urls: str = ""
+    # coturn's `static-auth-secret` (use-auth-secret / TURN REST API).
+    peer_turn_secret: str | None = None
+    # How long a minted TURN credential is valid. coturn re-checks it on
+    # allocation refresh, so it has to outlive the longest transfer.
+    peer_turn_ttl_seconds: int = 24 * 3600
+
+
 settings = Settings()
