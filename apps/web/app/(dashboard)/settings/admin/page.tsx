@@ -10,6 +10,7 @@ import { BrandingSection } from '@/components/settings/branding-section'
 import { UsersTab } from '@/components/settings/admin/users-tab'
 import { PlatformTab } from '@/components/settings/admin/platform-tab'
 import { EmailTab } from '@/components/settings/admin/email-tab'
+import { SyncTab } from '@/components/settings/admin/sync-tab'
 import { AdminTabStrip } from '@/components/settings/admin/admin-tab-strip'
 import {
   ADMIN_TABS,
@@ -175,6 +176,9 @@ function AdminArea() {
           </Tabs.Content>
           <Tabs.Content value="branding" tabIndex={-1}>
             <BrandingSection />
+          </Tabs.Content>
+          <Tabs.Content value="sync" tabIndex={-1}>
+            <SyncTab />
           </Tabs.Content>
         </div>
       </Tabs.Root>

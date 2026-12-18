@@ -404,6 +404,36 @@ class Settings(BaseSettings):
     # working untouched. See services/email_config.smtp_security_from.
     smtp_security: str | None = None
 
+    # ── Server-to-server backup (satellite -> primary) ─────────────────────
+    # See docs/server-sync.md. A satellite pushes its originals, one file at
+    # a time, to the primary it was paired with; nothing ever flows back.
+    #
+    # Off by default only in the sense that nothing happens until an admin
+    # pairs two servers: with no paired primary the push tick finds nothing
+    # to do and returns immediately.
+    #
+    # http:// is refused for the primary's address unless this is set. Every
+    # request is signed either way, so plain http cannot be used to forge
+    # one, but file contents and project names would cross the network in
+    # the clear. Only for two servers on a cable or a LAN you trust.
+    sync_allow_insecure_http: bool = False
+    # How long a pairing code is valid after the primary admin creates it.
+    sync_pairing_code_minutes: int = 15
+    # A signed request older or newer than this is refused (clock skew
+    # between the two servers has to stay under it).
+    sync_signature_max_skew_seconds: int = 300
+    # One push run's budget. The next beat tick (every minute) starts the
+    # next run, so this only bounds how long one worker slot is held.
+    sync_push_run_seconds: int = 50 * 60
+    # Per-request timeout towards the primary, and per part PUT.
+    sync_http_timeout_seconds: float = 60.0
+    sync_part_timeout_seconds: float = 30 * 60.0
+    # Hash read size for the SHA-256 both sides compute.
+    sync_hash_chunk_bytes: int = 8 * 1024 * 1024
+    # A file that failed this many times stops being retried automatically;
+    # an admin can retry it from Settings -> Admin -> Server sync.
+    sync_max_attempts: int = 5
+
     # ── Direct machine-to-machine transfers (desktop app) ───────────────
     #
     # The server's role is discovery and signaling only: file bytes go

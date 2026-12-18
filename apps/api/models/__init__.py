@@ -20,3 +20,7 @@ from .snippet import (
     TranscriptWord, TranscriptEdit, SnippetJob, Snippet, SnippetHiddenAsset,
 )
 from .snippet_export import SnippetExport
+from .sync import (
+    SyncIdentity, SyncPairingCode, SyncPeer, SyncProjectLink, SyncOutgoingFile,
+    SyncIncomingFile, SyncFolderMap,
+)

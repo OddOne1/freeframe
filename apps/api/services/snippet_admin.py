@@ -280,6 +280,10 @@ def current_values(row: Optional[SnippetProjectSettings]) -> dict:
 
 
 def is_enabled(db, project_id) -> bool:
+    # A satellite server never runs SocialSnippet (services/sync_role.py).
+    from .sync_role import is_satellite
+    if is_satellite(db):
+        return False
     row = settings_row(db, project_id)
     return row is not None and row.enabled is True
 

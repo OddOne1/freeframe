@@ -26,6 +26,7 @@ celery_app = Celery(
         "apps.api.tasks.upload_sweep_tasks",
         "apps.api.tasks.crc_tasks",
         "apps.api.tasks.snippet_export_tasks",
+        "apps.api.tasks.sync_tasks",
     ],
 )
 
@@ -230,6 +231,11 @@ celery_app.conf.update(
         "apps.api.tasks.snippet_export_tasks.*": {"queue": "transcoding"},
         "render_snippet_export": {"queue": "transcoding"},
         "sweep_snippet_exports": {"queue": "transcoding"},
+        # Server-to-server backup: its own queue and worker (sync_worker,
+        # concurrency 1) so a night-long push never holds a transcode slot.
+        "apps.api.tasks.sync_tasks.*": {"queue": "sync"},
+        "sync_push_tick": {"queue": "sync"},
+        "verify_incoming_file": {"queue": "sync"},
     },
     # Rate limiting for email queues (SES limits)
     task_annotations={
@@ -359,6 +365,16 @@ celery_app.conf.beat_schedule = {
         "task": "sweep_snippet_exports",
         "schedule": crontab(minute="5"),
         "options": {"expires": 3540},
+    },
+    # Server-to-server backup (docs/server-sync.md). Every minute so a
+    # satellite starts pushing within a minute of being plugged in. A run
+    # already in progress holds a Redis lock and the tick returns at once;
+    # with no pairing it is one indexed query. Expires so ticks queued
+    # while the sync worker was down do not pile up and run back to back.
+    "sync-push-tick": {
+        "task": "sync_push_tick",
+        "schedule": crontab(minute="*/1"),
+        "options": {"expires": 50},
     },
 }
 

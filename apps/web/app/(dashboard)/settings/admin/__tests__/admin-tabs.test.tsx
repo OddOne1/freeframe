@@ -120,9 +120,10 @@ describe('?tab= resolves to a tab', () => {
     expect(resolveAdminTab('Branding')).toBe('users') // case-sensitive
   })
 
-  it('offers exactly the five the owner asked for, in order', () => {
+  it('offers exactly the tabs the owner asked for, in order', () => {
+    // 'sync' added for server-to-server backup (docs/server-sync.md).
     expect(ADMIN_TABS.map((t) => t.value)).toEqual([
-      'users', 'platform', 'security', 'email', 'branding',
+      'users', 'platform', 'security', 'email', 'branding', 'sync',
     ])
   })
 })
@@ -169,7 +170,7 @@ describe('the URL decides the tab', () => {
   it('the strip is a real tablist, for the arrow keys', async () => {
     renderAdmin()
     const list = await screen.findByRole('tablist')
-    expect(within(list).getAllByRole('tab')).toHaveLength(5)
+    expect(within(list).getAllByRole('tab')).toHaveLength(ADMIN_TABS.length)
     await userEvent.tab()
     await userEvent.keyboard('{ArrowRight}')
     // Radix activates as it moves, and each activation is a replace.
