@@ -903,6 +903,12 @@ async function loadSettings() {
   const auto = $("settings-auto-resume");
   auto.checked = s.autoResumeUploads !== false;
   auto.disabled = false;
+  const peerVisible = $("settings-peer-visible");
+  peerVisible.checked = s.peerVisible !== false;
+  peerVisible.disabled = false;
+  const peerRelay = $("settings-peer-relay");
+  peerRelay.checked = s.peerAllowRelay === true;
+  peerRelay.disabled = false;
   $("settings-day-boundary").disabled = false;
 }
 
@@ -1060,6 +1066,10 @@ window.freeframe.onSettingsChanged((s) => {
   finalizedTiming = s.finalizedTiming || "off";
   const autoResume = $("settings-auto-resume");
   if (autoResume) autoResume.checked = s.autoResumeUploads !== false;
+  const peerVisible = $("settings-peer-visible");
+  if (peerVisible) peerVisible.checked = s.peerVisible !== false;
+  const peerRelay = $("settings-peer-relay");
+  if (peerRelay) peerRelay.checked = s.peerAllowRelay === true;
   renderAlgoList();
   renderHideList();
 });
@@ -1078,4 +1088,16 @@ $("settings-auto-resume").addEventListener("change", async () => {
   const el = $("settings-auto-resume");
   const saved = await window.freeframe.setSettings({ autoResumeUploads: el.checked });
   el.checked = saved.autoResumeUploads !== false;
+});
+
+$("settings-peer-visible").addEventListener("change", async () => {
+  const el = $("settings-peer-visible");
+  const saved = await window.freeframe.setSettings({ peerVisible: el.checked });
+  el.checked = saved.peerVisible !== false;
+});
+
+$("settings-peer-relay").addEventListener("change", async () => {
+  const el = $("settings-peer-relay");
+  const saved = await window.freeframe.setSettings({ peerAllowRelay: el.checked });
+  el.checked = saved.peerAllowRelay === true;
 });

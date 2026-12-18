@@ -23,6 +23,8 @@
   <script src="resume-policy.js"></script>
   <script src="icons.js"></script>
   <script src="panel.js" defer></script>
+  <link rel="stylesheet" href="machines.css" />
+  <script src="machines.js" defer></script>
   <style>
     /* Colors come from tokens.css (linked above). Only the aliases this
        renderer needs on top of the shared set live here — the shared file
@@ -1016,6 +1018,13 @@
       <span class="icon" data-icon="warning"></span>
       <span id="notif-badge" class="notif-badge">0</span>
     </button>
+    <!-- Direct machine transfers: colleagues' Macs on the same FreeFrame
+         server. Badge = how many are online; pulses while a send to this
+         Mac is waiting for an answer. -->
+    <button id="machines-btn" title="Machines">
+      <span class="icon" data-icon="peer"></span> Machines
+      <span id="machines-badge" class="notif-badge" hidden>0</span>
+    </button>
     <button id="settings-btn" title="Settings">Settings</button>
   </header>
 
@@ -1181,6 +1190,79 @@
       </div></div>
     </div>
   </div>
+
+  <!-- Direct machine transfers (machines.js / machines.css). Each backdrop
+       is styled by id, like every other modal here. -->
+  <div id="machines-backdrop" class="ff-backdrop">
+    <div class="modal m-modal" role="dialog" aria-modal="true" aria-labelledby="machines-title">
+      <div class="modal-head">
+        <span class="icon" data-icon="peer"></span>
+        <h3 id="machines-title">Machines</h3>
+        <span class="spacer"></span>
+        <button id="machines-close" title="Close"><span class="icon" data-icon="close"></span></button>
+      </div>
+      <p class="m-intro">Send files straight to a colleague's Mac — on the same network or over the internet. Files go machine to machine, end-to-end encrypted; they are never stored on the FreeFrame server.</p>
+      <div id="machines-self"></div>
+      <div id="machines-list"></div>
+      <div id="machines-sharing"></div>
+      <h4 id="machines-transfers-head" hidden>Transfers</h4>
+      <div id="machines-transfers"></div>
+    </div>
+  </div>
+
+  <div id="incoming-backdrop" class="ff-backdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="incoming-title">
+      <div class="modal-head">
+        <span class="icon" data-icon="download"></span>
+        <h3 id="incoming-title">Incoming files</h3>
+      </div>
+      <p id="incoming-body"></p>
+      <ul id="incoming-files" class="m-files"></ul>
+      <div id="incoming-verify" class="m-verifybox" hidden>
+        <p>You haven't verified this Mac yet. Ask them to read out the code on their screen (Machines › Verify):</p>
+        <div id="incoming-code" class="m-code"></div>
+        <label class="ack"><input id="incoming-ack" type="checkbox" /> <span>The codes match — remember this Mac</span></label>
+      </div>
+      <div class="modal-actions"><div class="row2">
+        <button id="incoming-decline">Decline</button>
+        <button id="incoming-accept" class="primary">Accept &amp; choose folder…</button>
+      </div></div>
+    </div>
+  </div>
+
+  <div id="verify-backdrop" class="ff-backdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="verify-title">
+      <div class="modal-head">
+        <span class="icon" data-icon="shieldCheck"></span>
+        <h3 id="verify-title">Safety code</h3>
+      </div>
+      <p id="verify-who"></p>
+      <div id="verify-code" class="m-code"></div>
+      <p id="verify-state"></p>
+      <div class="modal-actions"><div class="row2">
+        <button id="verify-no">Cancel</button>
+        <button id="verify-yes" class="primary">The codes match</button>
+      </div></div>
+    </div>
+  </div>
+  <div id="browse-backdrop" class="ff-backdrop">
+    <div class="modal m-modal" role="dialog" aria-modal="true" aria-labelledby="browse-title">
+      <div class="modal-head">
+        <span class="icon" data-icon="folder"></span>
+        <h3 id="browse-title">Shared folders</h3>
+        <span class="spacer"></span>
+        <button id="browse-close" title="Close"><span class="icon" data-icon="close"></span></button>
+      </div>
+      <div id="browse-shares" class="m-sharetabs"></div>
+      <div id="browse-crumbs" class="m-crumbs"></div>
+      <div id="browse-list" class="m-browselist"></div>
+      <p id="browse-status" class="m-note"></p>
+      <div class="modal-actions"><div class="row2">
+        <button id="browse-pull" class="primary" disabled>Copy to this Mac…</button>
+      </div></div>
+    </div>
+  </div>
+  <div id="machines-toast" role="status"></div>
 
   <div id="fragile-backdrop" class="ff-backdrop">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="fragile-title">

@@ -25,6 +25,12 @@ directories:
 files:
   - src/**/*
   - package.json
+# node-datachannel (direct machine transfers) is a native module: its .node
+# binary has to live outside the asar to be dlopen'd. Both darwin-arm64 and
+# darwin-x64 packages are installed (package.json pnpm.supportedArchitectures)
+# so each half of the universal build finds its own.
+asarUnpack:
+  - "**/node_modules/@node-datachannel/**"
 
 mac:
   # Universal binary: current Apple Silicon Macs AND older Intel Macs still
@@ -43,6 +49,11 @@ mac:
   gatekeeperAssess: false
   entitlements: build-resources/entitlements.mac.plist
   entitlementsInherit: build-resources/entitlements.mac.plist
+  extendInfo:
+    # macOS 15+ asks before an app talks to devices on the local network.
+    # Direct machine transfers need it for same-network sends; without a
+    # usage string the prompt can't be shown and LAN connections fail.
+    NSLocalNetworkUsageDescription: "FreeFrame Desktop connects directly to your colleagues' Macs on this network to send and receive files."
   # Fill in once YON.Studio's Developer ID Application certificate exists.
   # Leave unset (rather than a placeholder string) so a real cert is a
   # deliberate, visible change here — not silently picked up on someone's
