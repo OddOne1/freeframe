@@ -1,0 +1,75 @@
+/* Direct machine transfers. Tokens only (tokens.css, synced from
+   packages/design-tokens) so this matches the rest of the app. */
+
+/* .notif-badge sets display, which beats the [hidden] attribute. */
+#machines-badge[hidden] { display: none; }
+#machines-btn.attention { box-shadow: 0 0 0 2px var(--accent); animation: m-pulse 1.6s ease-in-out infinite; }
+@keyframes m-pulse { 50% { box-shadow: 0 0 0 4px transparent; } }
+
+#machines-backdrop, #incoming-backdrop, #verify-backdrop {
+  position: fixed; inset: 0; display: none;
+  background: rgba(0,0,0,.55); backdrop-filter: blur(2px);
+  align-items: center; justify-content: center;
+}
+#machines-backdrop { z-index: 1100; }
+#incoming-backdrop, #verify-backdrop { z-index: 1250; }
+#machines-backdrop.open, #incoming-backdrop.open, #verify-backdrop.open { display: flex; }
+
+.m-modal { width: 640px; max-height: calc(100vh - 60px); overflow-y: auto; }
+.m-modal .modal-head .icon { color: var(--text-secondary); }
+.m-modal .modal-head .spacer { flex: 1; }
+#machines-close { border: none; background: transparent; color: var(--text-tertiary); padding: 2px; }
+#machines-close:hover { color: var(--text-primary); }
+.m-modal h4 { margin: 16px 0 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-tertiary); }
+.m-intro { font-size: 12px; }
+
+.m-self { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-bottom: 6px; }
+.m-dim { color: var(--text-tertiary); font-size: 11px; }
+.m-note { font-size: 11px; color: var(--text-tertiary); line-height: 1.5; margin: 0 0 10px; }
+.m-empty { font-size: 12px; color: var(--text-tertiary); padding: 18px 8px; text-align: center; line-height: 1.5; }
+.m-err { color: var(--status-error); font-size: 11px; }
+
+.m-peer {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+  margin-bottom: 6px; background: var(--bg-secondary);
+}
+.m-peer > .icon { color: var(--text-secondary); }
+.m-who { flex: 1; min-width: 0; }
+.m-name { font-size: 12px; font-weight: 500; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-who .m-dim { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-verify, .m-send { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; }
+.m-verify { color: var(--status-warning); }
+.m-verify.ok { color: var(--status-success); }
+
+.m-transfer { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; }
+.m-thead, .m-tfoot { display: flex; align-items: center; gap: 6px; }
+.m-thead .spacer, .m-tfoot .spacer { flex: 1; }
+.m-thead .m-name { max-width: 300px; }
+.m-route { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; padding: 1px 6px; border-radius: 999px; background: var(--bg-hover); color: var(--text-secondary); }
+.m-route.r-relay { color: var(--status-warning); }
+.m-bar { height: 4px; border-radius: 999px; background: var(--bg-hover); margin: 6px 0; overflow: hidden; }
+.m-fill { height: 100%; background: var(--status-info, var(--accent)); transition: width .2s linear; }
+.s-done .m-fill { background: var(--status-success); }
+.s-failed .m-fill { background: var(--status-error); }
+.m-tfoot button { font-size: 11px; }
+.m-fails { margin: 4px 0 0 18px; padding: 0; font-size: 11px; color: var(--status-error); }
+
+.m-files { margin: 0 0 12px; padding: 0 0 0 16px; font-size: 11px; max-height: 140px; overflow-y: auto; color: var(--text-secondary); }
+.m-verifybox { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 12px; }
+.m-verifybox p { margin-bottom: 8px; }
+.m-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 18px; letter-spacing: .08em; text-align: center;
+  padding: 10px; margin: 6px 0 10px; border-radius: 8px;
+  background: var(--bg-tertiary, var(--bg-secondary)); color: var(--text-primary);
+  user-select: all;
+}
+
+#machines-toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px);
+  z-index: 1300; max-width: 520px; padding: 8px 14px; border-radius: 8px;
+  background: var(--bg-elevated); border: 1px solid var(--border); color: var(--text-primary);
+  font-size: 12px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
+}
+#machines-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }

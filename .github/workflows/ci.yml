@@ -57,7 +57,9 @@ jobs:
           cache-dependency-path: apps/api/requirements.txt
 
       - name: Install dependencies
-        run: pip install -r apps/api/requirements.txt
+        # fakeredis is test-only (test_peers.py), so it is not in the
+        # production requirements.
+        run: pip install -r apps/api/requirements.txt fakeredis==2.41.0
 
       - name: Verify test files exist
         run: |
