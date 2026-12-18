@@ -102,6 +102,8 @@
     }
     for (const p of snap.peers) list.appendChild(peerRow(p));
 
+    renderSharing();
+
     const tl = $("machines-transfers");
     tl.textContent = "";
     const ts = [...snap.transfers].sort((a, b) => b.startedAt - a.startedAt);
@@ -124,6 +126,14 @@
       : "Compare a safety code with this person once, so nobody can impersonate their machine.";
     ver.addEventListener("click", () => showVerify(p));
     row.appendChild(ver);
+    if (p.shared_folders > 0) {
+      const b = el("button", "m-send");
+      b.appendChild(ico("folder"));
+      b.appendChild(el("span", null, "Browse"));
+      b.title = `${p.shared_folders} shared folder${p.shared_folders === 1 ? "" : "s"} — read-only`;
+      b.addEventListener("click", () => openBrowser(p));
+      row.appendChild(b);
+    }
     const send = el("button", "primary m-send");
     send.appendChild(ico("send"));
     send.appendChild(el("span", null, "Send…"));
@@ -184,6 +194,178 @@
     }
     return row;
   }
+
+  // ── shared from this Mac ───────────────────────────────────────────────
+  function renderSharing() {
+    const box = $("machines-sharing");
+    box.textContent = "";
+    const sh = snap.sharing || { shares: [], revokedUsers: [], log: [] };
+    if (!snap.enabled) return;
+    const head = el("div", "m-sharehead");
+    head.appendChild(el("h4", null, "Shared from this Mac"));
+    head.appendChild(el("span", "spacer"));
+    const add = el("button", null, "Share a folder…");
+    add.addEventListener("click", async () => {
+      const r = await api.sharesAdd();
+      if (!r.ok && !r.canceled) toast(r.error || "Couldn't share that folder.");
+    });
+    head.appendChild(add);
+    box.appendChild(head);
+    if (!sh.shares.length) {
+      box.appendChild(el("div", "m-note", "Nothing shared. Shared folders are read-only: colleagues can browse them and copy files to their own Mac while this app is running. You'll see who accessed what, and can revoke anyone."));
+    }
+    for (const x of sh.shares) {
+      const row = el("div", "m-peer");
+      row.appendChild(ico("folder"));
+      const who = el("div", "m-who");
+      who.appendChild(el("div", "m-name", x.label));
+      who.appendChild(el("div", "m-dim", `${x.path} · read-only`));
+      row.appendChild(who);
+      const stop = el("button", null, "Stop sharing");
+      stop.addEventListener("click", () => api.sharesRemove(x.id));
+      row.appendChild(stop);
+      box.appendChild(row);
+    }
+    if (sh.log.length) {
+      box.appendChild(el("h4", null, "Recent access"));
+      const ul = el("div", "m-log");
+      const revoked = new Set(sh.revokedUsers.map((u) => u.userId));
+      for (const l of sh.log.slice(0, 25)) {
+        const line = el("div", "m-logline");
+        const when = new Date(l.ts);
+        line.appendChild(el("span", "m-dim", when.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })));
+        const verb = l.action === "pull" ? `copied ${l.path}${l.items > 1 ? ` (${l.items} items)` : ""} from ${l.share}` : l.action === "open" ? `opened ${l.share}/${l.path === "/" ? "" : l.path}` : "looked at your shared folders";
+        line.appendChild(el("span", null, `${l.userName} (${l.deviceName}) ${verb}`));
+        line.appendChild(el("span", "spacer"));
+        if (!revoked.has(l.userId)) {
+          const rv = el("button", "m-revoke", "Revoke");
+          rv.title = `Stop ${l.userName} from browsing anything on this Mac`;
+          rv.addEventListener("click", () => api.sharesRevoke(l.userId, true));
+          line.appendChild(rv);
+          revoked.add(l.userId); // one button per person
+        }
+        ul.appendChild(line);
+      }
+      box.appendChild(ul);
+    }
+    if (sh.revokedUsers.length) {
+      box.appendChild(el("h4", null, "No access"));
+      for (const u of sh.revokedUsers) {
+        const line = el("div", "m-logline");
+        line.appendChild(el("span", null, `${u.userName || "Unknown"}${u.userEmail ? ` · ${u.userEmail}` : ""}`));
+        line.appendChild(el("span", "spacer"));
+        const rs = el("button", null, "Restore access");
+        rs.addEventListener("click", () => api.sharesRevoke(u.userId, false));
+        line.appendChild(rs);
+        box.appendChild(line);
+      }
+    }
+  }
+
+  // ── browsing a colleague's shares ──────────────────────────────────────
+  const bBackdrop = $("browse-backdrop");
+  let browse = null; // { sid, peer, shares, share, rel, selected:Set }
+  async function openBrowser(p) {
+    if (browse) closeBrowser();
+    $("browse-title").textContent = `${p.user_name} — ${p.device_name}`;
+    $("browse-list").textContent = "";
+    $("browse-crumbs").textContent = "";
+    $("browse-status").textContent = "Connecting…";
+    $("browse-pull").disabled = true;
+    bBackdrop.classList.add("open");
+    const r = await api.sharesBrowseOpen(p.device_id);
+    if (!r.ok) {
+      $("browse-status").textContent = r.error || "Couldn't connect.";
+      return;
+    }
+    browse = { sid: r.sid, peer: p, shares: r.shares, share: null, rel: "", selected: new Set() };
+    renderShareTabs();
+    if (r.shares.length) await go(r.shares[0].id, "");
+    else $("browse-status").textContent = "Nothing is shared any more.";
+  }
+  function closeBrowser() {
+    if (browse) api.sharesBrowseClose(browse.sid);
+    browse = null;
+    bBackdrop.classList.remove("open");
+  }
+  $("browse-close").addEventListener("click", closeBrowser);
+  function renderShareTabs() {
+    const tabs = $("browse-shares");
+    tabs.textContent = "";
+    for (const sh of browse.shares) {
+      const b = el("button", `m-sharetab ${browse.share === sh.id ? "active" : ""}`, sh.label);
+      b.addEventListener("click", () => go(sh.id, ""));
+      tabs.appendChild(b);
+    }
+  }
+  async function go(shareId, rel) {
+    if (!browse) return;
+    $("browse-status").textContent = "Loading…";
+    const r = await api.sharesBrowseList(browse.sid, shareId, rel);
+    if (!browse) return;
+    if (!r.ok) {
+      $("browse-status").textContent = r.error || "Couldn't open that folder.";
+      return;
+    }
+    browse.share = shareId;
+    browse.rel = r.listing.rel;
+    browse.selected.clear();
+    renderShareTabs();
+    const label = (browse.shares.find((x) => x.id === shareId) || {}).label || "";
+    const crumbs = $("browse-crumbs");
+    crumbs.textContent = "";
+    const parts = browse.rel ? browse.rel.split("/") : [];
+    const rootBtn = el("button", "m-crumb", label);
+    rootBtn.addEventListener("click", () => go(shareId, ""));
+    crumbs.appendChild(rootBtn);
+    parts.forEach((part, i) => {
+      crumbs.appendChild(el("span", "m-dim", " / "));
+      const b = el("button", "m-crumb", part);
+      b.addEventListener("click", () => go(shareId, parts.slice(0, i + 1).join("/")));
+      crumbs.appendChild(b);
+    });
+    const list = $("browse-list");
+    list.textContent = "";
+    if (!r.listing.entries.length) list.appendChild(el("div", "m-empty", "This folder is empty."));
+    for (const e of r.listing.entries) {
+      const row = el("div", "m-entry");
+      const cb = el("input");
+      cb.type = "checkbox";
+      const rel = browse.rel ? `${browse.rel}/${e.name}` : e.name;
+      cb.addEventListener("change", () => {
+        if (cb.checked) browse.selected.add(rel);
+        else browse.selected.delete(rel);
+        updatePull();
+      });
+      row.appendChild(cb);
+      row.appendChild(ico(e.dir ? "folder" : "file"));
+      const name = el(e.dir ? "button" : "span", e.dir ? "m-crumb m-ename" : "m-ename", e.name);
+      if (e.dir) name.addEventListener("click", () => go(shareId, rel));
+      row.appendChild(name);
+      row.appendChild(el("span", "spacer"));
+      if (!e.dir) row.appendChild(el("span", "m-dim", fmt(e.size)));
+      list.appendChild(row);
+    }
+    $("browse-status").textContent = r.listing.truncated ? "Showing the first 5,000 items." : "Read-only. Tick files or folders, then copy them to this Mac.";
+    updatePull();
+  }
+  function updatePull() {
+    const n = browse ? browse.selected.size : 0;
+    $("browse-pull").disabled = !n;
+    $("browse-pull").textContent = n ? `Copy ${n} item${n === 1 ? "" : "s"} to this Mac…` : "Copy to this Mac…";
+  }
+  $("browse-pull").addEventListener("click", async () => {
+    if (!browse || !browse.selected.size) return;
+    const btn = $("browse-pull");
+    btn.disabled = true;
+    const r = await api.sharesBrowsePull(browse.sid, browse.share, [...browse.selected]);
+    btn.disabled = false;
+    if (r.ok) {
+      toast("Copy started — progress is under Machines › Transfers.");
+      closeBrowser();
+      openPanel();
+    } else if (!r.canceled) toast(r.error || "Couldn't start the copy.");
+  });
 
   // ── safety code ────────────────────────────────────────────────────────
   const vBackdrop = $("verify-backdrop");

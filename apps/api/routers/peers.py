@@ -78,6 +78,7 @@ class PresenceIn(BaseModel):
     device_name: str = Field("", max_length=200)
     app_version: str = Field("", max_length=64)
     relay_capable: bool = False
+    shared_folders: int = Field(0, ge=0, le=1000)
     ts: int
     signature: str = Field(..., max_length=128)
 
@@ -92,6 +93,7 @@ class PeerOut(BaseModel):
     is_self_user: bool
     app_version: str
     relay_capable: bool
+    shared_folders: int = 0
     seen_at: int
 
 
@@ -147,6 +149,7 @@ def announce_presence(
             signature=body.signature,
             app_version=body.app_version,
             relay_capable=body.relay_capable,
+            shared_folders=body.shared_folders,
         )
     except ps.PeerError as e:
         _raise(e)
@@ -195,6 +198,7 @@ def list_peers(
                 is_self_user=p.user_id == str(current_user.id),
                 app_version=p.app_version,
                 relay_capable=p.relay_capable,
+                shared_folders=p.shared_folders,
                 seen_at=p.seen_at,
             )
         )

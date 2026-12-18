@@ -37,7 +37,7 @@ class PeerDirectory extends EventEmitter {
    * @param {string} [o.appVersion]
    * @param {() => boolean} [o.relayCapable]
    */
-  constructor({ api, identity, userId, deviceName, appVersion = "", relayCapable = () => false }) {
+  constructor({ api, identity, userId, deviceName, appVersion = "", relayCapable = () => false, sharedFolders = () => 0 }) {
     super();
     this.api = api;
     this.identity = identity;
@@ -45,6 +45,7 @@ class PeerDirectory extends EventEmitter {
     this.deviceName = deviceName;
     this.appVersion = appVersion;
     this.relayCapable = relayCapable;
+    this.sharedFolders = sharedFolders;
     this.peers = new Map();
     this.running = false;
     this.config = null;
@@ -99,6 +100,7 @@ class PeerDirectory extends EventEmitter {
       device_name: this.deviceName(),
       app_version: this.appVersion,
       relay_capable: Boolean(this.relayCapable()),
+      shared_folders: Math.max(0, Math.min(1000, Number(this.sharedFolders()) || 0)),
       ts,
       signature: this.identity.signPresence(this.userId(), ts),
     });

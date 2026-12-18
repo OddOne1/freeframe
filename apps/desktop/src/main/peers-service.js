@@ -21,6 +21,7 @@ const { app, dialog, ipcMain, safeStorage, Notification, BrowserWindow } = requi
 const { loadOrCreateIdentity } = require("./peer-identity");
 const { PeerDirectory } = require("./peer-directory");
 const { PeerTransfers } = require("./peer-transfer");
+const { ShareHost } = require("./peer-shares");
 const { getHasherFactory } = require("./hashers");
 
 let ndc = null;
@@ -49,6 +50,19 @@ function createPeersService({ freeframe, settings, broadcast, getMainWindow }) {
   let current = { enabled: false, reason: "Sign in to FreeFrame to see your colleagues' machines." };
   let settingsCache = null;
   let syncing = Promise.resolve();
+  let shareHost = null;
+
+  async function ensureShareHost() {
+    if (shareHost) return shareHost;
+    shareHost = await new ShareHost({ dir: path.join(app.getPath("userData"), "peers") }).load();
+    shareHost.onChange((what) => {
+      if (what.kind === "revoked" && transfers) transfers.closeServeSessions((peer) => peer.user_id === what.userId);
+      // The share count rides on presence; announce now rather than in 20 s.
+      if (what.kind === "shares" && directory) directory.announce().catch(() => {});
+      push();
+    });
+    return shareHost;
+  }
 
   async function ensureIdentity() {
     if (identity) return identity;
@@ -75,6 +89,7 @@ function createPeersService({ freeframe, settings, broadcast, getMainWindow }) {
       allowRelay: Boolean(settingsCache && settingsCache.peerAllowRelay),
       peers: directory ? directory.list() : [],
       transfers: transfers ? transfers.list() : [],
+      sharing: shareHost ? shareHost.snapshot() : { shares: [], revokedUsers: [], log: [] },
     };
   }
 
@@ -101,6 +116,7 @@ function createPeersService({ freeframe, settings, broadcast, getMainWindow }) {
   async function start() {
     const st = freeframe.status();
     await ensureIdentity();
+    await ensureShareHost();
     deviceName = await computerName();
     try {
       loadNdc();
@@ -115,6 +131,7 @@ function createPeersService({ freeframe, settings, broadcast, getMainWindow }) {
       deviceName: () => deviceName,
       appVersion: app.getVersion(),
       relayCapable: () => Boolean(settingsCache && settingsCache.peerAllowRelay),
+      sharedFolders: () => (shareHost ? shareHost.shareCount() : 0),
     });
     d.on("peers", push);
     d.on("status", (s) => {
@@ -129,6 +146,7 @@ function createPeersService({ freeframe, settings, broadcast, getMainWindow }) {
       ndc: loadNdc(),
       hasherFactory: () => getHasherFactory("xxhash64"),
       allowRelay: () => Boolean(settingsCache && settingsCache.peerAllowRelay),
+      shareHost,
     });
     t.on("transfer", push);
     t.on("warning", () => {});
@@ -253,6 +271,94 @@ function createPeersService({ freeframe, settings, broadcast, getMainWindow }) {
     if (t && t.destDir) require("electron").shell.openPath(t.destDir);
     return { ok: true };
   });
+
+  // ── shared folders ──────────────────────────────────────────────────────
+
+  ipcMain.handle("shares:add", async (e) => {
+    await ensureShareHost();
+    const res = await dialog.showOpenDialog(senderWindow(e), {
+      title: "Share a folder or drive with colleagues (read-only)",
+      buttonLabel: "Share",
+      properties: ["openDirectory"],
+    });
+    if (res.canceled || !res.filePaths.length) return { ok: false, canceled: true };
+    try {
+      const share = await shareHost.addShare(res.filePaths[0]);
+      return { ok: true, share: { id: share.id, label: share.label } };
+    } catch (err) {
+      return { ok: false, error: String(err.message || err) };
+    }
+  });
+
+  ipcMain.handle("shares:remove", async (_e, { id } = {}) => {
+    if (!shareHost || typeof id !== "string") return { ok: false };
+    await shareHost.removeShare(id);
+    return { ok: true };
+  });
+
+  ipcMain.handle("shares:revoke", async (_e, { userId, revoked } = {}) => {
+    if (!shareHost || typeof userId !== "string") return { ok: false };
+    if (revoked) {
+      // Name and email from the access log, so the revoked list stays
+      // readable after that person goes offline.
+      const seen = [...shareHost.log].reverse().find((l) => l.userId === userId)
+        || (directory && directory.list().find((p) => p.user_id === userId && { userName: p.user_name, userEmail: p.user_email }));
+      await shareHost.revokeUser({ userId, userName: seen && (seen.userName || seen.user_name), userEmail: seen && (seen.userEmail || seen.user_email) });
+    } else {
+      await shareHost.restoreUser(userId);
+    }
+    return { ok: true };
+  });
+
+  // Browsing someone else's shares. The renderer gets a session id and
+  // listings; the only path it ever sends is a path INSIDE the other
+  // Mac's share, which that Mac re-checks. Where pulled files land is
+  // chosen in a native dialog here.
+  ipcMain.handle("shares:browse-open", async (_e, { deviceId } = {}) => {
+    if (!transfers || typeof deviceId !== "string") return { ok: false, error: "Machine transfers aren't running." };
+    try {
+      const sid = await transfers.browse(deviceId);
+      const shares = await transfers.request(sid, "shares");
+      return { ok: true, sid, shares };
+    } catch (err) {
+      return { ok: false, error: String(err.message || err) };
+    }
+  });
+
+  ipcMain.handle("shares:browse-list", async (_e, { sid, share, rel } = {}) => {
+    if (!transfers || typeof sid !== "string") return { ok: false, error: "Not connected." };
+    try {
+      return { ok: true, listing: await transfers.request(sid, "list", { share: String(share || ""), rel: String(rel || "") }) };
+    } catch (err) {
+      return { ok: false, error: String(err.message || err) };
+    }
+  });
+
+  ipcMain.handle("shares:browse-pull", async (e, { sid, share, rels } = {}) => {
+    if (!transfers || typeof sid !== "string" || !Array.isArray(rels) || !rels.length) return { ok: false, error: "Nothing selected." };
+    const res = await dialog.showOpenDialog(senderWindow(e), {
+      title: "Copy to…",
+      buttonLabel: "Copy here",
+      defaultPath: (settingsCache && settingsCache.peerReceiveDir) || app.getPath("downloads"),
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (res.canceled || !res.filePaths.length) return { ok: false, canceled: true };
+    try {
+      await settings.writeSettings({ peerReceiveDir: res.filePaths[0] });
+      settingsCache = await settings.readSettings();
+      await transfers.pull(sid, String(share || ""), rels.map(String).slice(0, 1000), res.filePaths[0]);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: String(err.message || err) };
+    }
+  });
+
+  ipcMain.handle("shares:browse-close", async (_e, { sid } = {}) => {
+    if (transfers && typeof sid === "string") transfers.closeBrowse(sid);
+    return { ok: true };
+  });
+
+  ensureShareHost().then(push).catch(() => {});
 
   return {
     sync,

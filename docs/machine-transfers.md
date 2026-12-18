@@ -34,6 +34,18 @@ ICE tries each path in order:
 
 Without a relay, pairs behind symmetric NAT or strict corporate firewalls can't connect. The app says so and points at the relay setting.
 
+## Shared folders
+
+A user can share specific folders or drives from their Mac (**Machines › Shared from this Mac › Share a folder…**). Colleagues on the same server then see a **Browse** button on that machine. They can navigate the folders and copy files or whole folders to their own Mac. A copy is an ordinary transfer over the same encrypted channel, verified the same way. It starts without a prompt because the requester asked for it: their app generated the pull token and only auto-accepts a transfer carrying that token from that machine within two minutes.
+
+Safeguards, agreed with the owner on 2026-12-18:
+
+1. **Specific folders only, read-only.** Only the folders the owner added can be reached. Every requested path is resolved with `realpath` and must stay inside the share's real root, so `..` and symlinks can't escape. Symlinks aren't even listed. The protocol has no write, rename or delete operation at all.
+2. **Access log and revocation.** Each folder open (deduplicated per person, folder and minute) and each copy is appended to `shares-log.jsonl` on the owner's Mac and shown under **Recent access**.
+   - **Revoke** cuts a person off from all shares on that Mac. It closes their open browse sessions and in-flight copies at once, and new attempts are refused with a clear message.
+   - **Stop sharing** removes one folder. Access is re-checked on every request.
+3. **Only while the owner's app is running.** The files are served by the owner's app process. Nothing is copied to a server, and the server only learns *how many* folders a machine shares, never their names or paths.
+
 ## Running STUN/TURN (optional, self-hosted)
 
 Everything is open source and self-hosted. No third-party STUN is used by default.
@@ -61,4 +73,4 @@ Leave the URLs empty for LAN-only transfers. Set `PEER_TRANSFERS_ENABLED=false` 
 ## Tests
 
 - `apps/api/tests/test_peers.py`: presence signatures, device/account binding, inbox isolation, sender stamping, rate limit, TURN credential format (fakeredis).
-- `apps/desktop/scripts/test-peer-transfer.js` (`pnpm test:peers`): two real WebRTC peers in one process. Covers folder transfer, no-overwrite, decline, resume, a corrupt resume caught by verification, cancel, forged/stale/tampered signals, path traversal and ICE server parsing.
+- `apps/desktop/scripts/test-peer-transfer.js` (`pnpm test:peers`): two real WebRTC peers in one process. Covers folder transfer, no-overwrite, decline, resume, a corrupt resume caught by verification, cancel, forged/stale/tampered signals, path traversal and ICE server parsing. For shared folders it covers listing, `..`/symlink escapes, a pull with no prompt and full verification, a forged pull token still prompting, the access log, revocation closing open sessions, and stop-sharing.

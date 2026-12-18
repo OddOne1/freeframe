@@ -1197,6 +1197,7 @@
       <p class="m-intro">Send files straight to a colleague's Mac — on the same network or over the internet. Files go machine to machine, end-to-end encrypted; they are never stored on the FreeFrame server.</p>
       <div id="machines-self"></div>
       <div id="machines-list"></div>
+      <div id="machines-sharing"></div>
       <h4 id="machines-transfers-head" hidden>Transfers</h4>
       <div id="machines-transfers"></div>
     </div>
@@ -1234,6 +1235,23 @@
       <div class="modal-actions"><div class="row2">
         <button id="verify-no">Cancel</button>
         <button id="verify-yes" class="primary">The codes match</button>
+      </div></div>
+    </div>
+  </div>
+  <div id="browse-backdrop" class="ff-backdrop">
+    <div class="modal m-modal" role="dialog" aria-modal="true" aria-labelledby="browse-title">
+      <div class="modal-head">
+        <span class="icon" data-icon="folder"></span>
+        <h3 id="browse-title">Shared folders</h3>
+        <span class="spacer"></span>
+        <button id="browse-close" title="Close"><span class="icon" data-icon="close"></span></button>
+      </div>
+      <div id="browse-shares" class="m-sharetabs"></div>
+      <div id="browse-crumbs" class="m-crumbs"></div>
+      <div id="browse-list" class="m-browselist"></div>
+      <p id="browse-status" class="m-note"></p>
+      <div class="modal-actions"><div class="row2">
+        <button id="browse-pull" class="primary" disabled>Copy to this Mac…</button>
       </div></div>
     </div>
   </div>

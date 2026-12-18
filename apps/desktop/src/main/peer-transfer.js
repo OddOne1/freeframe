@@ -56,6 +56,7 @@ const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 const ACCEPT_TIMEOUT_MS = 10 * 60_000;
 const MAX_INCOMING = 8;
 const PART_SUFFIX = ".ffpart";
+const BROWSE_IDLE_MS = 10 * 60_000;
 
 // ── helpers ───────────────────────────────────────────────────────────────
 
@@ -194,8 +195,11 @@ class PeerTransfers extends EventEmitter {
    * @param {() => boolean} [o.allowRelay]
    * @param {number} [o.connectTimeoutMs]
    */
-  constructor({ directory, ndc, hasherFactory, allowRelay = () => false, connectTimeoutMs = 30_000 }) {
+  constructor({ directory, ndc, hasherFactory, allowRelay = () => false, connectTimeoutMs = 30_000, shareHost = null }) {
     super();
+    this.shareHost = shareHost;
+    /** pullToken -> { deviceId, destDir, expires } for pulls this machine asked for. */
+    this.expectedPulls = new Map();
     this.directory = directory;
     this.ndc = ndc;
     this.hasherFactory = hasherFactory;
@@ -212,12 +216,86 @@ class PeerTransfers extends EventEmitter {
   }
 
   list() {
-    return Array.from(this.sessions.values()).map(publicView);
+    return Array.from(this.sessions.values())
+      .filter((s) => s.role === "send" || s.role === "receive")
+      .map(publicView);
+  }
+
+  // ── shared folders: browsing side ───────────────────────────────────────
+
+  /** Open a browse session to a colleague's shared folders. */
+  async browse(deviceId) {
+    const peer = this.directory.get(deviceId);
+    if (!peer) throw new Error("That machine is no longer online.");
+    const s = this.newSession({
+      sid: crypto.randomBytes(16).toString("base64url"),
+      role: "browse",
+      kind: "browse",
+      peer,
+      files: [],
+      pending: new Map(),
+      nextReq: 1,
+    });
+    await this.openPeerConnection(s);
+    s.dc = s.pc.createDataChannel("ff-browse");
+    this.wireChannel(s);
+    await new Promise((resolve, reject) => {
+      s.openWaiter = { resolve, reject };
+    });
+    return s.sid;
+  }
+
+  /** One request on an open browse session. */
+  request(sid, op, args = {}, timeoutMs = 20_000) {
+    const s = this.sessions.get(sid);
+    if (!s || s.role !== "browse" || isFinal(s)) return Promise.reject(new Error(s && s.error ? s.error : "Not connected."));
+    const id = s.nextReq++;
+    s.lastActive = Date.now();
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => {
+        s.pending.delete(id);
+        reject(new Error("The other Mac didn't answer."));
+      }, timeoutMs);
+      s.pending.set(id, { resolve, reject, t });
+      this.ctl(s, { type: "req", id, op, ...args });
+    });
+  }
+
+  /** Ask for files; they arrive as an ordinary transfer, accepted into destDir. */
+  async pull(sid, share, rels, destDir) {
+    const s = this.sessions.get(sid);
+    if (!s) throw new Error("Not connected.");
+    const st = await fsp.stat(destDir).catch(() => null);
+    if (!st || !st.isDirectory()) throw new Error("Pick an existing folder to copy into.");
+    const token = crypto.randomBytes(16).toString("base64url");
+    this.expectedPulls.set(token, { deviceId: s.peer.device_id, destDir: path.resolve(destDir), expires: Date.now() + 120_000 });
+    try {
+      await this.request(sid, "pull", { share, rels, token });
+    } catch (e) {
+      this.expectedPulls.delete(token);
+      throw e;
+    }
+    return token;
+  }
+
+  closeBrowse(sid) {
+    const s = this.sessions.get(sid);
+    if (s && (s.role === "browse" || s.role === "serve")) this.finish(s, "done", null);
+  }
+
+  /** Owner revoked someone or stopped sharing: drop their open sessions now. */
+  closeServeSessions(pred) {
+    for (const s of this.sessions.values()) {
+      if ((s.role === "serve" || (s.role === "send" && s.pullToken)) && !isFinal(s) && pred(s.peer)) {
+        this.ctl(s, { type: "revoked" });
+        this.finish(s, "cancelled", "Access revoked.");
+      }
+    }
   }
 
   // ── public API ──────────────────────────────────────────────────────────
 
-  async send(deviceId, paths) {
+  async send(deviceId, paths, { pullToken } = {}) {
     const peer = this.directory.get(deviceId);
     if (!peer) throw new Error("That machine is no longer online.");
     const files = await collectFiles(paths);
@@ -227,6 +305,7 @@ class PeerTransfers extends EventEmitter {
       role: "send",
       peer,
       files,
+      pullToken: pullToken || undefined,
     });
     await this.openPeerConnection(s);
     s.dc = s.pc.createDataChannel("ff-transfer");
@@ -301,7 +380,7 @@ class PeerTransfers extends EventEmitter {
       maxMessageSize: 256 * 1024,
     });
     s.pc = pc;
-    pc.onLocalDescription((sdp, type) => this.signal(s, { t: type.toLowerCase(), sdp }));
+    pc.onLocalDescription((sdp, type) => this.signal(s, { t: type.toLowerCase(), sdp, kind: s.kind || "send" }));
     pc.onLocalCandidate((cand, mid) => this.signal(s, { t: "cand", cand, mid }));
     pc.onStateChange((state) => {
       if ((state === "failed" || state === "closed" || state === "disconnected") && !isFinal(s)) {
@@ -333,7 +412,8 @@ class PeerTransfers extends EventEmitter {
       if (msg.t === "offer") {
         if (s) return; // replay / duplicate
         if (typeof msg.sid !== "string" || msg.sid.length > 64) return;
-        const active = Array.from(this.sessions.values()).filter((x) => x.role === "receive" && !isFinal(x));
+        const role = msg.kind === "browse" ? "serve" : "receive";
+        const active = Array.from(this.sessions.values()).filter((x) => x.role === role && !isFinal(x));
         if (active.length >= MAX_INCOMING) return;
         let peer = this.directory.get(from.deviceId);
         if (!peer) {
@@ -341,7 +421,14 @@ class PeerTransfers extends EventEmitter {
           peer = this.directory.get(from.deviceId);
         }
         if (!peer) return;
-        const r = this.newSession({ sid: msg.sid, role: "receive", peer, files: [] });
+        if (role === "serve" && !(this.shareHost && this.shareHost.allows(peer))) {
+          // Say so rather than let them wait out the connect timeout.
+          this.directory
+            .send(peer.device_id, { sid: msg.sid, t: "reject", reason: this.shareHost && this.shareHost.isRevoked(peer.user_id) ? "revoked" : "none" })
+            .catch(() => {});
+          return;
+        }
+        const r = this.newSession({ sid: msg.sid, role, peer, files: [] });
         await this.openPeerConnection(r);
         r.pc.onDataChannel((dc) => {
           if (r.dc) return dc.close();
@@ -355,11 +442,15 @@ class PeerTransfers extends EventEmitter {
         return;
       }
       if (!s || s.peer.device_id !== from.deviceId || isFinal(s)) return;
-      if (msg.t === "answer" && s.role === "send" && !s.remoteSet) {
+      if (msg.t === "answer" && (s.role === "send" || s.role === "browse") && !s.remoteSet) {
         s.pc.setRemoteDescription(msg.sdp, "Answer");
         s.remoteSet = true;
         for (const c of s.pendingCandidates) s.pc.addRemoteCandidate(c.cand, c.mid);
         s.pendingCandidates = [];
+      } else if (msg.t === "reject" && s.role === "browse") {
+        this.finish(s, "failed", msg.reason === "revoked"
+          ? `${s.peer.user_name} has turned off your access to their shared folders.`
+          : `${s.peer.user_name} isn't sharing any folders from this Mac.`);
       } else if (msg.t === "cand" && typeof msg.cand === "string") {
         if (s.remoteSet) s.pc.addRemoteCandidate(msg.cand, msg.mid || "0");
         else if (s.pendingCandidates.length < 64) s.pendingCandidates.push(msg);
@@ -391,7 +482,15 @@ class PeerTransfers extends EventEmitter {
           type: "manifest",
           files: s.files.map((f) => ({ rel: f.rel, size: f.size })),
           total: s.totalBytes,
+          pullToken: s.pullToken,
         });
+      } else if (s.role === "browse" || s.role === "serve") {
+        s.state = "open";
+        s.lastActive = Date.now();
+        s.idleTimer = setInterval(() => {
+          if (Date.now() - s.lastActive > BROWSE_IDLE_MS) this.finish(s, "done", null);
+        }, 30_000);
+        if (s.openWaiter) s.openWaiter.resolve();
       }
       this.update(s, true);
     });
@@ -411,6 +510,8 @@ class PeerTransfers extends EventEmitter {
           return this.protocolError(s, "malformed control message");
         }
         if (s.role === "send") this.onSenderMessage(s, msg);
+        else if (s.role === "serve") s.recvChain = s.recvChain.then(() => this.onServeRequest(s, msg)).catch(() => {});
+        else if (s.role === "browse") this.onBrowseReply(s, msg);
         else s.recvChain = s.recvChain.then(() => this.onReceiverControl(s, msg, m.length)).catch((e) => this.failLocal(s, e));
       } else if (s.role === "receive") {
         const buf = Buffer.from(m);
@@ -436,6 +537,39 @@ class PeerTransfers extends EventEmitter {
     if (isFinal(s)) return;
     this.ctl(s, { type: "cancel", reason: "error" });
     this.finish(s, "failed", err && err.message ? err.message : String(err));
+  }
+
+  // ── shared folders: serving side ────────────────────────────────────────
+
+  async onServeRequest(s, msg) {
+    if (msg.type !== "req" || typeof msg.id !== "number") return;
+    s.lastActive = Date.now();
+    try {
+      const result = await this.shareHost.handle(s.peer, msg);
+      if (msg.op === "pull") {
+        if (typeof msg.token !== "string" || msg.token.length > 64) throw new Error("Bad request.");
+        // The files go back as an ordinary transfer, tagged with the token
+        // the requester generated, which is how it knows to accept it
+        // without asking.
+        await this.send(s.peer.device_id, result.paths, { pullToken: msg.token });
+        this.ctl(s, { type: "res", id: msg.id, ok: true, result: { started: true } });
+      } else {
+        this.ctl(s, { type: "res", id: msg.id, ok: true, result });
+      }
+    } catch (e) {
+      this.ctl(s, { type: "res", id: msg.id, ok: false, error: String(e.message || e).slice(0, 300) });
+    }
+  }
+
+  onBrowseReply(s, msg) {
+    if (msg.type === "revoked") return this.finish(s, "failed", `${s.peer.user_name} has turned off your access to their shared folders.`);
+    if (msg.type !== "res") return;
+    const p = s.pending.get(msg.id);
+    if (!p) return;
+    s.pending.delete(msg.id);
+    clearTimeout(p.t);
+    if (msg.ok) p.resolve(msg.result);
+    else p.reject(new Error(msg.error || "Request failed."));
   }
 
   // ── sender side ─────────────────────────────────────────────────────────
@@ -576,6 +710,14 @@ class PeerTransfers extends EventEmitter {
           }
         }, ACCEPT_TIMEOUT_MS);
         this.update(s, true);
+        const pull = typeof msg.pullToken === "string" ? this.expectedPulls.get(msg.pullToken) : null;
+        if (pull && pull.deviceId === s.peer.device_id && pull.expires > Date.now()) {
+          // We asked for exactly this, from exactly this machine, moments ago.
+          this.expectedPulls.delete(msg.pullToken);
+          s.pulled = true;
+          setImmediate(() => this.respond(s.sid, { accept: true, destDir: pull.destDir }).catch((e) => this.failLocal(s, e)));
+          return;
+        }
         this.emit("incoming", publicView(s));
         return;
       }
@@ -666,6 +808,16 @@ class PeerTransfers extends EventEmitter {
     s.finishedAt = Date.now();
     clearTimeout(s.connectTimer);
     clearTimeout(s.acceptTimer);
+    clearInterval(s.idleTimer);
+    if (s.openWaiter) s.openWaiter.reject(new Error(s.error || "Couldn't connect."));
+    s.openWaiter = null;
+    if (s.pending) {
+      for (const p of s.pending.values()) {
+        clearTimeout(p.t);
+        p.reject(new Error(s.error || "Disconnected."));
+      }
+      s.pending.clear();
+    }
     if (s.drainWaiter) s.drainWaiter();
     if (s.ackWaiter) s.ackWaiter();
     if (s.current) {
@@ -723,6 +875,7 @@ function publicView(s) {
     filesOk: s.filesOk,
     filesFailed: s.filesFailed,
     destDir: s.destDir || null,
+    pulled: Boolean(s.pulled),
     startedAt: s.startedAt,
     finishedAt: s.finishedAt || null,
   };

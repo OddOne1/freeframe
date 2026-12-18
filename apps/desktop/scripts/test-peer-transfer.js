@@ -23,6 +23,7 @@ const { loadOrCreateIdentity, safetyCode, deviceIdFor, verifySignal } = require(
 const { PeerDirectory } = require("../src/main/peer-directory");
 const { PeerTransfers, safeRelSegments, resolveInside, toNdcIceServers, routeFromPair, collectFiles } = require("../src/main/peer-transfer");
 const { getHasherFactory } = require("../src/main/hashers");
+const { ShareHost } = require("../src/main/peer-shares");
 
 let fail = 0;
 let pass = 0;
@@ -123,14 +124,19 @@ async function machine(server, user, name, dir) {
     userId: () => user.id,
     deviceName: () => name,
   });
+  const shareHost = await new ShareHost({ dir }).load();
   const transfers = new PeerTransfers({
     directory,
     ndc,
     hasherFactory: () => getHasherFactory("xxhash64"),
     connectTimeoutMs: 15_000,
+    shareHost,
+  });
+  shareHost.onChange((w) => {
+    if (w.kind === "revoked") transfers.closeServeSessions((p) => p.user_id === w.userId);
   });
   directory.on("error", () => {});
-  return { identity, directory, transfers, user, name };
+  return { identity, directory, transfers, shareHost, user, name };
 }
 
 function waitFor(emitter, event, pred, ms = 30_000) {
@@ -337,6 +343,87 @@ async function sha(file) {
     const b = await doneB;
     assert.strictEqual(b.state, "cancelled", `${b.state}: ${b.error}`);
     assert.ok(fs.existsSync(path.join(d4, "huge.bin.ffpart")), "part kept for resume");
+  });
+
+  console.log("shared folders");
+  const shareRoot = path.join(tmp, "RAID", "Projects");
+  await fsp.mkdir(path.join(shareRoot, "Job 42", "Footage"), { recursive: true });
+  await fsp.writeFile(path.join(shareRoot, "Job 42", "Footage", "A.mov"), crypto.randomBytes(3 * 1024 * 1024));
+  await fsp.writeFile(path.join(shareRoot, "Job 42", "edit.drp"), "timeline");
+  await fsp.writeFile(path.join(tmp, "RAID", "secret.txt"), "outside the share");
+  await fsp.symlink(path.join(tmp, "RAID"), path.join(shareRoot, "escape"));
+  let sid = null;
+  await check("browsing a Mac that shares nothing is refused quickly", async () => {
+    await assert.rejects(A.transfers.browse(B.identity.deviceId), /isn't sharing/);
+  });
+  await check("owner shares a folder; colleague lists shares and folders", async () => {
+    const share = await B.shareHost.addShare(shareRoot, "Projects RAID");
+    sid = await A.transfers.browse(B.identity.deviceId);
+    const shares = await A.transfers.request(sid, "shares");
+    assert.deepStrictEqual(shares, [{ id: share.id, label: "Projects RAID", readOnly: true }]);
+    const root = await A.transfers.request(sid, "list", { share: share.id, rel: "" });
+    assert.deepStrictEqual(root.entries.map((e) => e.name), ["Job 42"]); // symlink not listed
+    const sub = await A.transfers.request(sid, "list", { share: share.id, rel: "Job 42/Footage" });
+    assert.strictEqual(sub.entries[0].name, "A.mov");
+    assert.strictEqual(sub.entries[0].size, 3 * 1024 * 1024);
+  });
+  await check("no way out of the share: .. and symlinks are refused", async () => {
+    const id = B.shareHost.state.shares[0].id;
+    await assert.rejects(A.transfers.request(sid, "list", { share: id, rel: "../" }), /Bad path/);
+    await assert.rejects(A.transfers.request(sid, "list", { share: id, rel: "escape" }), /Not found/);
+    await assert.rejects(A.transfers.request(sid, "pull", { share: id, rels: ["escape/secret.txt"], token: "t" }), /Not found/);
+    await assert.rejects(A.transfers.request(sid, "list", { share: "nope", rel: "" }), /no longer shared/);
+  });
+  await check("pull copies a folder to this Mac without a prompt on either side, verified", async () => {
+    const id = B.shareHost.state.shares[0].id;
+    const pullDest = path.join(tmp, "pulled");
+    await fsp.mkdir(pullDest);
+    let prompts = 0;
+    const h = () => prompts++;
+    A.transfers.on("incoming", h);
+    B.transfers.on("incoming", h);
+    const done = waitFor(A.transfers, "transfer", (v) => v.role === "receive" && v.pulled && final(v), 60_000);
+    await A.transfers.pull(sid, id, ["Job 42"], pullDest);
+    const v = await done;
+    A.transfers.off("incoming", h);
+    B.transfers.off("incoming", h);
+    assert.strictEqual(v.state, "done", v.error);
+    assert.strictEqual(prompts, 0);
+    assert.strictEqual(await sha(path.join(pullDest, "Job 42", "Footage", "A.mov")), await sha(path.join(shareRoot, "Job 42", "Footage", "A.mov")));
+    assert.ok(fs.existsSync(path.join(pullDest, "Job 42", "edit.drp")));
+  });
+  await check("an unrequested transfer carrying a made-up pull token still asks", async () => {
+    const incoming = waitFor(A.transfers, "incoming", () => true);
+    const sent = await B.transfers.send(A.identity.deviceId, [path.join(src, "notes.txt")], { pullToken: "guessed" });
+    const inc = await incoming;
+    assert.strictEqual(inc.sid, sent.sid);
+    await A.transfers.respond(inc.sid, { accept: false });
+  });
+  await check("the owner's log records who opened and pulled what", async () => {
+    const log = B.shareHost.snapshot().log;
+    assert.ok(log.some((l) => l.action === "pull" && l.userName === "Alice" && l.path === "Job 42"));
+    assert.ok(log.some((l) => l.action === "open" && l.path === "Job 42/Footage"));
+    const persisted = (await new ShareHost({ dir: path.join(tmp, "idB") }).load()).log;
+    assert.ok(persisted.some((l) => l.action === "pull"));
+  });
+  await check("revoking a person closes their open session and refuses new ones", async () => {
+    const closed = waitFor(A.transfers, "transfer", (v) => v.sid === sid && final(v), 10_000).catch(() => null);
+    await B.shareHost.revokeUser({ userId: "u-alice", userName: "Alice" });
+    const id = B.shareHost.state.shares[0].id;
+    await assert.rejects(A.transfers.request(sid, "list", { share: id, rel: "" }));
+    await closed;
+    await assert.rejects(A.transfers.browse(B.identity.deviceId), /turned off your access/);
+    await B.shareHost.restoreUser("u-alice");
+    const sid2 = await A.transfers.browse(B.identity.deviceId);
+    assert.strictEqual((await A.transfers.request(sid2, "shares")).length, 1);
+    A.transfers.closeBrowse(sid2);
+  });
+  await check("stop sharing takes effect on the next request", async () => {
+    const sid3 = await A.transfers.browse(B.identity.deviceId);
+    const id = B.shareHost.state.shares[0].id;
+    await B.shareHost.removeShare(id);
+    await assert.rejects(A.transfers.request(sid3, "list", { share: id, rel: "" }), /no longer shared/);
+    A.transfers.closeBrowse(sid3);
   });
 
   console.log("guards");

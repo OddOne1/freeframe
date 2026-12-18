@@ -125,13 +125,18 @@ class Presence:
     app_version: str
     relay_capable: bool
     seen_at: int
+    #: How many folders this machine shares (0 = nothing to browse). A
+    #: count only: share names and paths are never sent to the server.
+    shared_folders: int = 0
 
     def to_json(self) -> str:
         return json.dumps(self.__dict__)
 
     @classmethod
     def from_json(cls, s: str) -> "Presence":
-        return cls(**json.loads(s))
+        data = json.loads(s)
+        known = {f for f in cls.__dataclass_fields__}
+        return cls(**{k: v for k, v in data.items() if k in known})
 
 
 def announce(
@@ -145,6 +150,7 @@ def announce(
     signature: str,
     app_version: str = "",
     relay_capable: bool = False,
+    shared_folders: int = 0,
     now: Optional[int] = None,
 ) -> Presence:
     now = int(now if now is not None else time.time())
@@ -172,6 +178,7 @@ def announce(
         app_version=(app_version or "")[:32],
         relay_capable=bool(relay_capable),
         seen_at=now,
+        shared_folders=max(0, min(int(shared_folders or 0), 1000)),
     )
     pipe = r.pipeline()
     pipe.setex(K_DEV + device_id, PRESENCE_TTL, p.to_json())

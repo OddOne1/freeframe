@@ -101,7 +101,9 @@ def test_presence_signed_and_listed(env):
     da, db_ = Device(), Device()
 
     state["user"] = alice
-    assert client.post("/peers/presence", json=da.presence(alice.id)).status_code == 200
+    body = da.presence(alice.id)
+    body["shared_folders"] = 3
+    assert client.post("/peers/presence", json=body).status_code == 200
     state["user"] = bob
     assert client.post("/peers/presence", json=db_.presence(bob.id, name="Bob's\x07 Mac")).status_code == 200
 
@@ -110,6 +112,7 @@ def test_presence_signed_and_listed(env):
     assert {p["device_id"] for p in peers} == {da.id, db_.id}
     me = next(p for p in peers if p["device_id"] == da.id)
     assert me["is_self_user"] is True
+    assert me["shared_folders"] == 3  # a count only, never names or paths
     other = next(p for p in peers if p["device_id"] == db_.id)
     assert other["device_name"] == "Bob's Mac"  # control char stripped
     assert other["user_name"] == "Bob Editor"

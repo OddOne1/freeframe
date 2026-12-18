@@ -279,6 +279,15 @@ contextBridge.exposeInMainWorld("freeframe", {
   peersCancel: (sid) => ipcRenderer.invoke("peers:cancel", { sid }),
   peersVerify: (deviceId, verified) => ipcRenderer.invoke("peers:verify", { deviceId, verified: Boolean(verified) }),
   peersReveal: (sid) => ipcRenderer.invoke("peers:reveal", { sid }),
+  // Shared folders. Adding one opens a native picker in main; browsing
+  // sends only paths relative to the OTHER Mac's share, which it re-checks.
+  sharesAdd: () => ipcRenderer.invoke("shares:add"),
+  sharesRemove: (id) => ipcRenderer.invoke("shares:remove", { id }),
+  sharesRevoke: (userId, revoked) => ipcRenderer.invoke("shares:revoke", { userId, revoked: Boolean(revoked) }),
+  sharesBrowseOpen: (deviceId) => ipcRenderer.invoke("shares:browse-open", { deviceId }),
+  sharesBrowseList: (sid, share, rel) => ipcRenderer.invoke("shares:browse-list", { sid, share, rel }),
+  sharesBrowsePull: (sid, share, rels) => ipcRenderer.invoke("shares:browse-pull", { sid, share, rels }),
+  sharesBrowseClose: (sid) => ipcRenderer.invoke("shares:browse-close", { sid }),
   onPeersChanged: (callback) => {
     const changed = (_event, payload) => callback({ kind: "changed", snapshot: payload });
     const incoming = (_event, payload) => callback({ kind: "incoming", transfer: payload });
