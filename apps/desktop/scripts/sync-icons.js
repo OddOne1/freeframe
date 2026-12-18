@@ -69,6 +69,17 @@ const ICONS = {
   // point: a straight arrow means "also copy here", this means "and then on
   // from there", which is what a cascade actually is.
   cascade: "CornerDownRight",
+  // Direct machine transfers. Monitor is "a colleague's machine" (Laptop
+  // already means THIS Mac's internal drive); the shields carry the
+  // verified / not-verified state of its safety code; wifi/globe label the
+  // route a transfer actually took.
+  peer: "Monitor",
+  send: "Send",
+  download: "Download",
+  shieldCheck: "ShieldCheck",
+  shieldAlert: "ShieldAlert",
+  wifi: "Wifi",
+  globe: "Globe",
 };
 
 /** lucide ships icons as [tag, attrs] child tuples; wrap them in the same

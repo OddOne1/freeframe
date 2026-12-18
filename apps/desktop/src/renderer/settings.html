@@ -262,6 +262,7 @@
     <button data-tab="volumes" role="tab" aria-selected="false">Volumes</button>
     <button data-tab="presets" role="tab" aria-selected="false">Naming Presets</button>
     <button data-tab="account" role="tab" aria-selected="false">Account</button>
+    <button data-tab="machines" role="tab" aria-selected="false">Machines</button>
     <button data-tab="about" role="tab" aria-selected="false">About</button>
   </nav>
 
@@ -536,6 +537,39 @@
           <button id="tfa-backup-copy">Copy codes</button>
           <button id="tfa-backup-done" class="primary">I&rsquo;ve saved these codes</button>
         </div>
+      </div>
+    </section>
+
+    <!-- Direct machine transfers. Both controls start disabled and are
+         enabled once the stored values are read (§216's lesson). -->
+    <section class="tab-panel" id="tab-machines" role="tabpanel">
+      <div class="setting">
+        <div class="setting-label">Visible to colleagues</div>
+        <div class="setting-sub">
+          Colleagues signed in to the same FreeFrame server see this Mac under
+          Machines and can offer to send you files. Nothing is ever received
+          without you accepting it and choosing the folder. Turn this off to
+          hide this Mac; you then can't send or receive directly either.
+        </div>
+        <label class="setting-check">
+          <input id="settings-peer-visible" type="checkbox" disabled />
+          <span>Show this Mac to colleagues</span>
+        </label>
+      </div>
+      <div class="setting">
+        <div class="setting-label">Encrypted relay</div>
+        <div class="setting-sub">
+          Files normally go straight from one Mac to the other, on the same
+          network or over the internet. Some networks (strict company
+          firewalls, mobile hotspots) block every direct path. With this on,
+          those transfers go through your FreeFrame server's relay instead.
+          They stay end-to-end encrypted: the relay passes on bytes it can't
+          read, and stores nothing. Only works if your server runs one.
+        </div>
+        <label class="setting-check">
+          <input id="settings-peer-relay" type="checkbox" disabled />
+          <span>Allow encrypted relay when no direct path exists</span>
+        </label>
       </div>
     </section>
 

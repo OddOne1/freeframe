@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from .config import settings
-from .routers import auth, users, projects, upload, events, assets, me, comments, approvals, share, metadata, branding, notifications, admin, setup, folders, hls_proxy, zip_stream, site_settings, luts, email_settings, sidecars, contact, snippet, snippet_export
+from .routers import auth, users, projects, upload, events, assets, me, comments, approvals, share, metadata, branding, notifications, admin, setup, folders, hls_proxy, zip_stream, site_settings, luts, email_settings, sidecars, contact, snippet, snippet_export, peers
 from .services.s3_service import ensure_bucket_exists
 from .middleware.global_rate_limit import GlobalRateLimitMiddleware
 from .middleware.setup_guard import SetupGuardMiddleware
@@ -78,6 +78,8 @@ app.include_router(hls_proxy.router)
 # share is the Range parser (which zip_stream imports rather than
 # re-implementing).
 app.include_router(zip_stream.router)
+# Direct machine-to-machine transfers: discovery + signaling only.
+app.include_router(peers.router)
 app.include_router(site_settings.router)
 app.include_router(luts.router)
 app.include_router(email_settings.router)
