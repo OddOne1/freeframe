@@ -643,7 +643,15 @@ function broadcast(channel, payload) {
   for (const w of [mainWindow, panelWindow, settingsWindow]) {
     if (w && !w.isDestroyed()) w.webContents.send(channel, payload);
   }
+  // Direct machine transfers follow the session and the visibility switch;
+  // every sign-in/out and settings change already funnels through here.
+  if ((channel === "account:changed" || channel === "settings:changed") && peers) peers.sync();
 }
+
+// ── Direct machine-to-machine transfers ──────────────────────────────────
+// See peers-service.js. Created here, synced after the session loads.
+const { createPeersService } = require("./peers-service");
+let peers = null;
 
 ipcMain.handle("settings:open", async (_e, { tab } = {}) => openSettings(tab));
 
@@ -2521,6 +2529,13 @@ app.whenReady().then(async () => {
   startVolumeWatcher();
   // Restores a previous session from the OS keychain, if there is one.
   await freeframe.loadSession().catch(() => {});
+  peers = createPeersService({
+    freeframe,
+    settings,
+    broadcast,
+    getMainWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
+  });
+  peers.sync();
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -2591,6 +2606,9 @@ app.on("before-quit", (event) => {
   clearTimeout(volumeDebounce);
   volumeWatcher?.close();
   volumeWatcher = null;
+  // Drop out of colleagues' lists now rather than after the 60 s presence
+  // TTL. Best effort: the quit doesn't wait on the network.
+  if (peers) peers.shutdown().catch(() => {});
 });
 
 app.on("window-all-closed", () => {

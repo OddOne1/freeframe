@@ -57,7 +57,9 @@ jobs:
           cache-dependency-path: apps/api/requirements.txt
 
       - name: Install dependencies
-        run: pip install -r apps/api/requirements.txt
+        # fakeredis is test-only (test_peers.py), so it is not in the
+        # production requirements.
+        run: pip install -r apps/api/requirements.txt fakeredis==2.41.0
 
       - name: Verify test files exist
         run: |
@@ -307,11 +309,14 @@ jobs:
       - name: Build API image (prod)
         run: docker build -t freeframe-api:prod -f apps/api/Dockerfile.prod .
 
+      # Repo root as context, like docker-compose.prod.yml: the web app
+      # depends on packages/design-tokens, which an apps/web/ context can't
+      # see (pnpm fails with ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND).
       - name: Build Web image (dev)
-        run: docker build -t freeframe-web:test -f apps/web/Dockerfile apps/web/
+        run: docker build -t freeframe-web:test -f apps/web/Dockerfile .
 
       - name: Build Web image (prod)
-        run: docker build -t freeframe-web:prod -f apps/web/Dockerfile.prod apps/web/
+        run: docker build -t freeframe-web:prod -f apps/web/Dockerfile.prod .
 
       - name: Verify docker-compose syntax
         run: |
