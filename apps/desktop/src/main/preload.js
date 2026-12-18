@@ -267,4 +267,35 @@ contextBridge.exposeInMainWorld("freeframe", {
     ipcRenderer.on("copy:progress", listener);
     return () => ipcRenderer.removeListener("copy:progress", listener);
   },
+
+  // ── Direct machine transfers ──
+  // No path ever crosses this bridge in either direction of a transfer:
+  // "send" and "accept" both open a native picker in main, so a renderer
+  // can't aim a transfer at a folder the user didn't choose. No key or
+  // relay credential crosses it either.
+  peersStatus: () => ipcRenderer.invoke("peers:status"),
+  peersSend: (deviceId) => ipcRenderer.invoke("peers:send", { deviceId }),
+  peersRespond: (sid, accept) => ipcRenderer.invoke("peers:respond", { sid, accept: Boolean(accept) }),
+  peersCancel: (sid) => ipcRenderer.invoke("peers:cancel", { sid }),
+  peersVerify: (deviceId, verified) => ipcRenderer.invoke("peers:verify", { deviceId, verified: Boolean(verified) }),
+  peersReveal: (sid) => ipcRenderer.invoke("peers:reveal", { sid }),
+  // Shared folders. Adding one opens a native picker in main; browsing
+  // sends only paths relative to the OTHER Mac's share, which it re-checks.
+  sharesAdd: () => ipcRenderer.invoke("shares:add"),
+  sharesRemove: (id) => ipcRenderer.invoke("shares:remove", { id }),
+  sharesRevoke: (userId, revoked) => ipcRenderer.invoke("shares:revoke", { userId, revoked: Boolean(revoked) }),
+  sharesBrowseOpen: (deviceId) => ipcRenderer.invoke("shares:browse-open", { deviceId }),
+  sharesBrowseList: (sid, share, rel) => ipcRenderer.invoke("shares:browse-list", { sid, share, rel }),
+  sharesBrowsePull: (sid, share, rels) => ipcRenderer.invoke("shares:browse-pull", { sid, share, rels }),
+  sharesBrowseClose: (sid) => ipcRenderer.invoke("shares:browse-close", { sid }),
+  onPeersChanged: (callback) => {
+    const changed = (_event, payload) => callback({ kind: "changed", snapshot: payload });
+    const incoming = (_event, payload) => callback({ kind: "incoming", transfer: payload });
+    ipcRenderer.on("peers:changed", changed);
+    ipcRenderer.on("peers:incoming", incoming);
+    return () => {
+      ipcRenderer.removeListener("peers:changed", changed);
+      ipcRenderer.removeListener("peers:incoming", incoming);
+    };
+  },
 });

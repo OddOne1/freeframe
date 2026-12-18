@@ -334,6 +334,33 @@ services:
     restart: unless-stopped
   
     
+  # Self-hosted STUN + TURN (coturn, BSD-licensed) for direct machine
+  # transfers in the desktop app. Opt-in: `--profile relay`. TURN only
+  # forwards DTLS ciphertext between two apps; it never sees file bytes.
+  # Open 3478/udp+tcp and 49160-49200/udp on the host firewall. If the
+  # host sits behind NAT, add --external-ip=<public-ip>/<private-ip>.
+  # The denied-peer ranges stop the relay being used to reach the
+  # server's own private network.
+  coturn:
+    image: coturn/coturn:4.6
+    profiles: ["relay"]
+    restart: unless-stopped
+    network_mode: host
+    command: >
+      -n --log-file=stdout
+      --listening-port=3478
+      --min-port=49160 --max-port=49200
+      --use-auth-secret --static-auth-secret=${PEER_TURN_SECRET:-}
+      --realm=${DOMAIN:-freeframe}
+      --fingerprint --no-cli --no-multicast-peers
+      --no-tlsv1 --no-tlsv1_1
+      --denied-peer-ip=10.0.0.0-10.255.255.255
+      --denied-peer-ip=172.16.0.0-172.31.255.255
+      --denied-peer-ip=192.168.0.0-192.168.255.255
+      --denied-peer-ip=127.0.0.0-127.255.255.255
+    env_file:
+      - .env.prod
+
 volumes:
   pgdata:
   redisdata:
