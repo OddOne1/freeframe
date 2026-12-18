@@ -358,8 +358,23 @@ jobs:
       - name: Generate tokens and icons
         run: pnpm run sync
 
+      # Every suite runs even after one fails, so a single run shows every
+      # failure instead of only the first; the step still fails at the end.
+      # The list is test:e2e:all's, read out of package.json so the two
+      # can't drift.
       - name: Run e2e tests
-        run: pnpm run test:e2e:all
+        run: |
+          failed=""
+          for t in $(node -p "require('./package.json').scripts['test:e2e:all'].match(/scripts\/e2e-[\w-]+\.js/g).join(' ')"); do
+            echo "::group::$t"
+            node "$t" || failed="$failed $t"
+            echo "::endgroup::"
+            pkill -f 'apps/desktop.*remote-debugging-port' || true
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::Failed e2e suites:$failed"
+            exit 1
+          fi
 
       - name: Stop stray Electron processes
         if: always()

@@ -327,10 +327,13 @@ async function main() {
     console.log("\n7. Bytes on disk are actually identical");
     const { hashFileOnDisk } = require("../src/main/copy-engine");
     let identical = true;
+    // An offload lands in a folder named after its source (CARD/…) inside
+    // each destination, not loose at the destination's root.
+    const landed = path.basename(source);
     for (const rel of Object.keys(sizes)) {
       const s = await hashFileOnDisk(path.join(source, rel));
-      const a = await hashFileOnDisk(path.join(destA, rel));
-      const b = await hashFileOnDisk(path.join(destB, rel));
+      const a = await hashFileOnDisk(path.join(destA, landed, rel));
+      const b = await hashFileOnDisk(path.join(destB, landed, rel));
       if (s !== a || s !== b) { identical = false; console.log(`      ${rel}: ${s} / ${a} / ${b}`); }
     }
     check(identical, "source == RAID_A == SHUTTLE_B (cascaded copy matches the ORIGINAL)");
