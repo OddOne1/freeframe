@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 import bcrypt
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 import sqlalchemy
 from sqlalchemy import func as sa_func, case
 from sqlalchemy.orm import Session
@@ -83,7 +83,17 @@ import logging
 logger = logging.getLogger(__name__)
 from ..config import settings
 
-router = APIRouter(tags=["sharing"])
+async def _no_new_sharing_on_satellite(request: Request, db: Session = Depends(get_db)) -> None:
+    """On a satellite server nothing can be shared (docs/server-sync.md):
+    every write here except a DELETE (tidying up old links stays allowed) is
+    refused, and every existing link stops resolving in
+    `validate_share_link`. Reads pass through to their own checks."""
+    if request.method in ("POST", "PUT", "PATCH"):
+        from ..services.sync_role import refuse_sharing_on_satellite
+        refuse_sharing_on_satellite(db)
+
+
+router = APIRouter(tags=["sharing"], dependencies=[Depends(_no_new_sharing_on_satellite)])
 
 
 def _reconcile_comment_settings(link: ShareLink) -> None:

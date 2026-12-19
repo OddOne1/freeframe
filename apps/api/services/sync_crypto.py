@@ -177,9 +177,14 @@ def sign_request(
     path_qs: str,
     body: bytes,
     now: Optional[datetime] = None,
+    clock_offset: int = 0,
 ) -> dict:
-    """The four headers that authenticate one request."""
-    ts = str(int((now or datetime.now(timezone.utc)).timestamp()))
+    """The four headers that authenticate one request.
+
+    `clock_offset` (seconds) is added to this server's clock: the primary's
+    time minus ours, learned from a `clock_skew` refusal.
+    """
+    ts = str(int((now or datetime.now(timezone.utc)).timestamp()) + int(clock_offset))
     nonce = secrets.token_hex(16)
     sig = key.sign(signing_string(method, path_qs, ts, nonce, body), _SIG_ALG)
     return {
@@ -192,6 +197,15 @@ def sign_request(
 
 class SignatureRejected(Exception):
     """Why a signed request was refused. The message is for logs only."""
+
+
+class ClockSkew(SignatureRejected):
+    """The request is outside the allowed time window.
+
+    Its own type because it has a fix the satellite can apply by itself: a
+    travelling box with a flat clock battery, or on hotel Wi-Fi that blocks
+    NTP, can learn the primary's time and sign with that instead.
+    """
 
 
 def verify_request(
@@ -216,7 +230,7 @@ def verify_request(
         raise SignatureRejected("bad timestamp")
     current = int((now or datetime.now(timezone.utc)).timestamp())
     if abs(current - ts) > max_skew_seconds:
-        raise SignatureRejected(f"timestamp outside allowed skew ({current - ts}s)")
+        raise ClockSkew(f"timestamp outside allowed skew ({current - ts}s)")
     if not nonce or len(nonce) > 64:
         raise SignatureRejected("bad nonce")
     try:

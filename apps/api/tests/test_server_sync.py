@@ -356,3 +356,89 @@ def test_safe_to_wipe_only_when_every_file_is_backed_up():
     assert sync_satellite.project_progress(db, MagicMock())[str(link)]["safe_to_wipe"] is True
     rows.append((link, SyncOutgoingStatus.skipped, 1, 50, 0))
     assert sync_satellite.project_progress(db, MagicMock())[str(link)]["safe_to_wipe"] is False
+
+
+# ── offsite: hotel Wi-Fi, wrong clocks, slow links ──────────────────────────
+
+def _client_with(responses, keypair):
+    from apps.api.services import sync_satellite
+    key, _ = keypair
+    peer = MagicMock(base_url="https://frame.example.com/api", remote_peer_id=uuid.uuid4())
+    http = MagicMock()
+    http.request.side_effect = responses
+    return sync_satellite.PrimaryClient(peer, key, http=http), http
+
+
+@pytest.mark.parametrize("resp", [
+    MagicMock(status_code=302, content=b"", text=""),
+    MagicMock(status_code=200, content=b"<html>Welcome to Hotel Wi-Fi</html>",
+              json=MagicMock(side_effect=ValueError("not json"))),
+])
+def test_a_wifi_login_page_stops_the_run_with_a_clear_reason(keypair, resp):
+    from apps.api.services import sync_satellite
+    client, _ = _client_with([resp], keypair)
+    with pytest.raises(sync_satellite.PrimaryUnreachable) as e:
+        client.request("GET", "/sync/hello")
+    assert "Wi-Fi" in str(e.value)
+
+
+def test_a_wrong_clock_is_learned_from_the_primary_and_the_request_retried(keypair):
+    import time as _time
+    server_time = int(_time.time()) + 3600  # the satellite is an hour behind
+    skew = MagicMock(status_code=401, content=b"x", text="")
+    skew.json.return_value = {"detail": {"code": "clock_skew", "message": "m", "server_time": server_time}}
+    ok = MagicMock(status_code=200, content=b"{}", json=lambda: {"ok": True})
+    client, http = _client_with([skew, ok], keypair)
+    assert client.request("GET", "/sync/hello") == {"ok": True}
+    assert abs(client.clock_offset - 3600) <= 2
+    retried_ts = int(http.request.call_args_list[1].kwargs["headers"][sync_crypto.HEADER_TIMESTAMP])
+    assert abs(retried_ts - server_time) <= 2
+
+
+def test_a_second_clock_refusal_is_not_retried_forever(keypair):
+    from apps.api.services import sync_satellite
+    skew = MagicMock(status_code=401, content=b"x", text="")
+    skew.json.return_value = {"detail": {"code": "clock_skew", "message": "m", "server_time": 1}}
+    client, http = _client_with([skew, skew, skew], keypair)
+    with pytest.raises(sync_satellite.PrimaryRefused):
+        client.request("GET", "/sync/hello")
+    assert http.request.call_count == 2
+
+
+def test_the_primary_names_clock_skew_to_a_known_satellite(client, mock_db, satellite_peer):
+    key, peer = satellite_peer
+    mock_db.query.return_value.filter.return_value.first.return_value = peer
+    then = datetime.now(timezone.utc) - timedelta(hours=1)
+    h = sync_crypto.sign_request(key, str(peer.id), "GET", "/sync/hello", b"", now=then)
+    with patch("apps.api.routers.sync_peer._nonce_is_fresh", return_value=True):
+        resp = client.get("/sync/hello", headers=h)
+    assert resp.status_code == 401
+    detail = resp.json()["detail"]
+    assert detail["code"] == "clock_skew" and abs(detail["server_time"] - datetime.now(timezone.utc).timestamp()) < 5
+
+
+# ── no sharing from a satellite ─────────────────────────────────────────────
+
+def test_is_satellite_needs_a_real_count():
+    from apps.api.services.sync_role import is_satellite
+    db = MagicMock()
+    assert is_satellite(db) is False  # a test double is never "paired"
+    db.query.return_value.filter.return_value.scalar.return_value = 1
+    assert is_satellite(db) is True
+    db.query.return_value.filter.return_value.scalar.return_value = 0
+    assert is_satellite(db) is False
+
+
+def test_a_satellite_refuses_new_share_links_and_hides_old_ones(client, mock_db):
+    from apps.api.services import permissions
+    with patch("apps.api.services.sync_role.is_satellite", return_value=True):
+        resp = client.post(f"/assets/{uuid.uuid4()}/share", json={"permission": "view"},
+                           headers={"Authorization": "Bearer x"})
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["code"] == "sharing_off_on_satellite"
+        link = MagicMock(is_enabled=True, expires_at=None)
+        mock_db.query.return_value.filter.return_value.first.return_value = link
+        with patch.object(permissions, "share_link_content_is_live", return_value=True):
+            with pytest.raises(HTTPException) as e:
+                permissions.validate_share_link(mock_db, "tok")
+        assert e.value.status_code == 404

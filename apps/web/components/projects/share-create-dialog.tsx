@@ -34,6 +34,7 @@ import { DEFAULT_SHARE_APPEARANCE } from '@/components/projects/share-link-detai
 import type { AssetResponse, Folder, ShareLink, ShareLinkAppearance, DownloadVariant, FieldsVisibility } from '@/types'
 import { DownloadVariantPicker } from './download-variant-picker'
 import { FieldsVisibilityPicker } from './fields-visibility-picker'
+import { useSiteSettings } from '@/hooks/use-site-settings'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -1085,7 +1086,15 @@ function LinkCreatedPhase({ result, allResults, onSelectResult, onDone, onAdvanc
 
 // ─── Main Dialog ─────────────────────────────────────────────────────────────
 
-export function ShareCreateDialog({
+/** Satellite servers never share directly (they only back up to their
+ *  primary); the API refuses new links there, so the dialog stays closed. */
+export function ShareCreateDialog(props: ShareCreateDialogProps) {
+  const { sharingEnabled } = useSiteSettings()
+  if (!sharingEnabled) return null
+  return <ShareCreateDialogInner {...props} />
+}
+
+function ShareCreateDialogInner({
   open,
   onOpenChange,
   projectId,
