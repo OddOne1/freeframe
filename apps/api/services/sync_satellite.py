@@ -93,24 +93,37 @@ class PrimaryClient:
     def __init__(self, peer: SyncPeer, key, http: Optional[httpx.Client] = None):
         self.peer = peer
         self.key = key
-        self.http = http or httpx.Client(timeout=settings.sync_http_timeout_seconds)
+        # Never follow redirects: a hotel Wi-Fi login page answers with one,
+        # and a redirected signed request would not verify anyway.
+        self.http = http or httpx.Client(timeout=settings.sync_http_timeout_seconds, follow_redirects=False)
+        # The primary's clock minus ours, in seconds (see ClockSkew).
+        self.clock_offset = 0
 
     def close(self):
         self.http.close()
 
-    def request(self, method: str, path: str, json_body=None):
+    def request(self, method: str, path: str, json_body=None, _retried: bool = False):
         import json as _json
 
         body = b"" if json_body is None else _json.dumps(json_body, separators=(",", ":")).encode()
-        headers = sync_crypto.sign_request(self.key, str(self.peer.remote_peer_id), method, path, body)
+        headers = sync_crypto.sign_request(
+            self.key, str(self.peer.remote_peer_id), method, path, body, clock_offset=self.clock_offset,
+        )
         if body:
             headers["Content-Type"] = "application/json"
         try:
             resp = self.http.request(method, self.peer.base_url + path, content=body, headers=headers)
         except httpx.HTTPError as e:
             raise PrimaryUnreachable(str(e)) from e
+        if 300 <= resp.status_code < 400:
+            raise PrimaryUnreachable(
+                f"got a redirect ({resp.status_code}) instead of the primary. On hotel or "
+                "venue Wi-Fi this is usually a login page: sign in to the Wi-Fi once from "
+                "any browser on this network."
+            )
         if resp.status_code >= 500 and resp.status_code not in (507,):
             raise PrimaryUnreachable(f"primary answered {resp.status_code}")
+        detail = None
         if resp.status_code >= 400:
             code, message = "error", resp.text[:500]
             try:
@@ -122,10 +135,27 @@ class PrimaryClient:
                     message = detail
             except Exception:  # noqa: BLE001
                 pass
+            if code == "clock_skew" and isinstance(detail, dict) and not _retried:
+                # Learn the primary's time and sign with it from now on.
+                try:
+                    self.clock_offset = int(detail["server_time"]) - int(time.time())
+                except (KeyError, TypeError, ValueError):
+                    pass
+                else:
+                    logger.warning("sync: this server's clock is %+ds off the primary's; compensating",
+                                   self.clock_offset)
+                    return self.request(method, path, json_body, _retried=True)
             raise PrimaryRefused(resp.status_code, code, message)
         if resp.status_code == 204 or not resp.content:
             return None
-        return resp.json()
+        try:
+            return resp.json()
+        except ValueError:
+            raise PrimaryUnreachable(
+                "got a web page instead of the primary's answer. On hotel or venue Wi-Fi "
+                "this is usually a login page: sign in to the Wi-Fi once from any browser "
+                "on this network. Otherwise check the primary's address."
+            )
 
     def put_part(self, url: str, data: bytes) -> None:
         try:
@@ -166,7 +196,7 @@ def pair_with_primary(
     url = normalize_primary_url(primary_url)
     identity = sync_crypto.get_or_create_identity(db)
     local_id = uuid.uuid4()
-    client = http or httpx.Client(timeout=settings.sync_http_timeout_seconds)
+    client = http or httpx.Client(timeout=settings.sync_http_timeout_seconds, follow_redirects=False)
     try:
         resp = client.post(url + "/sync/pair", json={
             "code": code,
@@ -181,10 +211,14 @@ def pair_with_primary(
             client.close()
     if resp.status_code == 403:
         raise _err(403, "pairing_code_invalid", "The primary refused that code: it is wrong, used or expired.")
-    if resp.status_code >= 400:
-        raise _err(502, "pairing_failed", f"The primary answered {resp.status_code}. Is the address right?")
-    data = resp.json()
+    if resp.status_code >= 300:
+        raise _err(
+            502, "pairing_failed",
+            f"The primary answered {resp.status_code}. Is the address right? On hotel or "
+            "venue Wi-Fi, sign in to the Wi-Fi first.",
+        )
     try:
+        data = resp.json()
         sync_crypto.public_key_from_b64(data["primary_public_key"])
         remote_id = uuid.UUID(data["peer_id"])
     except Exception:  # noqa: BLE001
@@ -420,31 +454,33 @@ def push_one(db: Session, client: PrimaryClient, row: SyncOutgoingFile, deadline
     db.commit()
     missing = [n for n in range(1, total + 1) if n not in done]
     s3 = s3_service.get_s3_client()
-    for i in range(0, len(missing), 20):
+    # One part at a time, its URL fetched just before it is sent. Presigned
+    # URLs expire (an hour), and on a slow uplink a batch of large parts can
+    # outlast that; one extra small request per part costs nothing next to
+    # the part itself.
+    for n in missing:
         if time.monotonic() > deadline:
             return "paused (run budget spent)"
-        batch = missing[i:i + 20]
         try:
-            urls = client.request("POST", f"/sync/files/{row.remote_file_id}/presign", {"part_numbers": batch})["urls"]
+            urls = client.request("POST", f"/sync/files/{row.remote_file_id}/presign", {"part_numbers": [n]})["urls"]
         except PrimaryRefused as e:
             return _refused(db, row, e)
-        for n in batch:
-            start = (n - 1) * part_size
-            end = min(start + part_size, int(row.size_bytes)) - 1
-            obj = s3.get_object(Bucket=settings.s3_bucket, Key=row.s3_key, Range=f"bytes={start}-{end}")
-            try:
-                data = obj["Body"].read()
-            finally:
-                obj["Body"].close()
-            if len(data) != end - start + 1:
-                row.status = SyncOutgoingStatus.pending
-                row.sha256 = None  # the original changed under us: hash again
-                row.last_error = "The original changed while it was being sent."
-                db.commit()
-                return "restart (original changed)"
-            client.put_part(urls[str(n)], data)
-            row.bytes_sent = (row.bytes_sent or 0) + len(data)
+        start = (n - 1) * part_size
+        end = min(start + part_size, int(row.size_bytes)) - 1
+        obj = s3.get_object(Bucket=settings.s3_bucket, Key=row.s3_key, Range=f"bytes={start}-{end}")
+        try:
+            data = obj["Body"].read()
+        finally:
+            obj["Body"].close()
+        if len(data) != end - start + 1:
+            row.status = SyncOutgoingStatus.pending
+            row.sha256 = None  # the original changed under us: hash again
+            row.last_error = "The original changed while it was being sent."
             db.commit()
+            return "restart (original changed)"
+        client.put_part(urls[str(n)], data)
+        row.bytes_sent = (row.bytes_sent or 0) + len(data)
+        db.commit()
 
     # 4. Assemble and hand over to the primary's own verification.
     try:

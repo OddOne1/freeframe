@@ -342,6 +342,8 @@ def share_collection(
     current_user: User = Depends(get_current_user),
 ):
     require_project_role(db, project_id, current_user, ProjectRole.editor)
+    from ..services.sync_role import refuse_sharing_on_satellite
+    refuse_sharing_on_satellite(db)
     collection = db.query(Collection).filter(
         Collection.id == collection_id,
         Collection.project_id == project_id,

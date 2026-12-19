@@ -70,6 +70,34 @@ backed up and verified.
 - Unpairing on either side stops the backup. Files already copied stay on both
   servers.
 
+## Backing up from offsite
+
+A satellite does not need to be on the same network as the primary. It works
+from a hotel, a set or a phone hotspot, behind NAT, with no port forwarding.
+
+- The satellite only makes outgoing HTTPS connections. Nothing ever connects
+  to it, so no ports need to be opened where it is.
+- The primary's API address and its `S3_PUBLIC_ENDPOINT` must be reachable from
+  the internet over HTTPS (for example through Cloudflare or a reverse proxy).
+  If either is only on the office LAN, offsite backups fail with "primary
+  unreachable".
+- Hotel Wi-Fi login pages: if the network redirects to a sign-in page, the
+  satellite stops and asks you to sign in to the Wi-Fi first. Open any web page on
+  that network once, accept the terms, and the next run carries on.
+- Wrong clock: a satellite that was off for weeks can have a wrong clock. The
+  primary tells it the right time and it corrects itself, so signatures still
+  pass.
+- Slow links: each file part gets its upload address just before it is sent,
+  so a part never fails because its address expired. An interrupted file
+  resumes from the last finished part on the next run.
+
+## No sharing from a satellite
+
+A satellite only backs up. It cannot create share links, collection shares or
+social snippets, and existing share links on it stop working once it is
+paired. Share from the primary instead. The web app hides the share buttons
+on a satellite.
+
 ## Not yet covered
 
 - Carousels are skipped and shown as such.

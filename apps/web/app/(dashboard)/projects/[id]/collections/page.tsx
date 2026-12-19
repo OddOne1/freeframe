@@ -28,6 +28,7 @@ import type {
   Project,
   SharePermission,
 } from "@/types";
+import { useSiteSettings } from "@/hooks/use-site-settings";
 
 // ─── Filter Rule Builder ───────────────────────────────────────────────────────
 
@@ -123,7 +124,14 @@ interface CollectionShareDialogProps {
   onOpenChange: (open: boolean) => void;
 }
 
-function CollectionShareDialog({
+function CollectionShareDialog(props: CollectionShareDialogProps) {
+  // Satellite servers never share directly; see ShareDialog.
+  const { sharingEnabled } = useSiteSettings();
+  if (!sharingEnabled) return null;
+  return <CollectionShareDialogInner {...props} />;
+}
+
+function CollectionShareDialogInner({
   collection,
   open,
   onOpenChange,

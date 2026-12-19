@@ -69,6 +69,16 @@ async def signed_satellite(request: Request, db: Session = Depends(get_db)) -> S
             h.get(sync_crypto.HEADER_SIGNATURE, ""),
             max_skew_seconds=settings.sync_signature_max_skew_seconds,
         )
+    except sync_crypto.ClockSkew as e:
+        # Only ever said to a KNOWN peer id, and the server's time is no
+        # secret: it is what lets a satellite with a wrong clock heal itself.
+        logger.warning("sync: refused request from peer %s: %s", peer.id, e)
+        raise HTTPException(status_code=401, detail={
+            "code": "clock_skew",
+            "message": "This server's clock and the primary's differ by more than "
+                       f"{settings.sync_signature_max_skew_seconds} seconds.",
+            "server_time": int(datetime.now(timezone.utc).timestamp()),
+        })
     except sync_crypto.SignatureRejected as e:
         logger.warning("sync: refused request from peer %s: %s", peer.id, e)
         raise _unauthorized()
