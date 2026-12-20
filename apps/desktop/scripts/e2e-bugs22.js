@@ -309,12 +309,19 @@ const check = (ok, label, detail = "") => {
     // soon as the target exists, which can be before settings.html has
     // loaded — and a throw there is invisible, since this minimal helper
     // does not read exceptionDetails.
-    for (let i = 0; i < 40; i++) {
-      if (await st.ev(`!!document.querySelector('nav button[data-tab="presets"]')`)) break;
-      await sleep(200);
+    // The button can exist before settings-window.js has wired its click
+    // handler (a slow CI Mac shows this), so click until the tab answers
+    // rather than once.
+    let presetsShown = false;
+    for (let i = 0; i < 100 && !presetsShown; i++) {
+      presetsShown = Boolean(await st.ev(`(() => {
+        const b = document.querySelector('nav button[data-tab="presets"]');
+        if (b) b.click();
+        return !!document.getElementById("tab-presets")?.classList.contains("active");
+      })()`));
+      if (!presetsShown) await sleep(200);
     }
-    await st.ev(`document.querySelector('nav button[data-tab="presets"]').click(); true`);
-    check(await st.ev(`document.getElementById("tab-presets").classList.contains("active")`),
+    check(presetsShown,
       "the Naming Presets tab is showing — the rects below are meaningless otherwise");
     for (let i = 0; i < 40 && !(await st.ev(`!!document.getElementById("preset-new")`)); i++) await sleep(200);
     await st.ev(`document.getElementById("preset-new").click(); true`);
