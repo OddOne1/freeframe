@@ -196,7 +196,19 @@ def _to_response(
         total_storage_used_bytes=_platform_storage_used_bytes(db) if include_usage and db is not None else None,
         # §207 — None unless this response is the one that ended sessions.
         two_factor_signed_out_count=two_factor_signed_out_count,
+        sharing_enabled=_sharing_enabled(db),
     )
+
+
+def _sharing_enabled(db: Optional[Session]) -> bool:
+    if db is None:
+        return True
+    from ..services.sync_role import is_satellite
+    try:
+        return not is_satellite(db)
+    except Exception:  # noqa: BLE001 — branding must render even if this fails
+        logger.warning("could not tell whether this is a satellite", exc_info=True)
+        return True
 # -- Endpoints ---------------------------------------------------------------
 
 @router.get("/site-settings", response_model=SiteSettingsResponse)

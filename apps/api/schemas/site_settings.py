@@ -14,6 +14,9 @@ class SiteSettingsResponse(BaseModel):
     timezone: str = "UTC"
     #: §191 — whether every user on this instance must have 2FA.
     require_2fa: bool = False
+    #: False on a satellite server (docs/server-sync.md): nothing can be
+    #: shared from it, so the web app hides its share controls.
+    sharing_enabled: bool = True
     # Live-computed, not stored -- sum of MediaFile.file_size_bytes across
     # every non-deleted asset platform-wide. Only populated for an
     # authenticated superadmin caller (GET /site-settings is otherwise

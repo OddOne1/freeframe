@@ -1203,6 +1203,9 @@ export interface SiteSettingsResponse {
    *  endpoint is unauthenticated (it backs the login page's branding), and
    *  the login screen needs it to decide which sign-in method to offer. */
   require_2fa?: boolean;
+  /** False on a satellite server: it backs up to its primary and never
+   *  shares directly (no share links). Optional for older responses. */
+  sharing_enabled?: boolean;
   // Only populated for an authenticated superadmin caller -- null for
   // anonymous/non-superadmin requests (GET /site-settings is otherwise
   // public, backing the login page's branding).

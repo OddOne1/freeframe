@@ -26,6 +26,7 @@ import { ShareCreateDialog } from "@/components/projects/share-create-dialog";
 import type { ShareLink, AssetShare, SharePermission, Team, ShareLinkListItem, AssetResponse, DownloadVariant, FieldsVisibility } from "@/types";
 import { DownloadVariantPicker } from "@/components/projects/download-variant-picker";
 import { FieldsVisibilityPicker } from "@/components/projects/fields-visibility-picker";
+import { useSiteSettings } from "@/hooks/use-site-settings";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -588,7 +589,15 @@ interface ShareDialogProps {
   triggerClassName?: string;
 }
 
-export function ShareDialog({
+/** Satellite servers never share directly (they only back up to their
+ *  primary), so the share button is not shown there at all. */
+export function ShareDialog(props: ShareDialogProps) {
+  const { sharingEnabled } = useSiteSettings();
+  if (!sharingEnabled) return null;
+  return <ShareDialogInner {...props} />;
+}
+
+function ShareDialogInner({
   assetId,
   assetName,
   projectId,
