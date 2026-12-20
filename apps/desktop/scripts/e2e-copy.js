@@ -326,11 +326,14 @@ async function main() {
 
     console.log("\n7. Bytes on disk are actually identical");
     const { hashFileOnDisk } = require("../src/main/copy-engine");
+    // A copy lands inside a folder named after the source (CARD/…), the
+    // same layout e2e-resume-copy.js checks, not loose in the destination root.
+    const landed = path.basename(source);
     let identical = true;
     for (const rel of Object.keys(sizes)) {
       const s = await hashFileOnDisk(path.join(source, rel));
-      const a = await hashFileOnDisk(path.join(destA, rel));
-      const b = await hashFileOnDisk(path.join(destB, rel));
+      const a = await hashFileOnDisk(path.join(destA, landed, rel));
+      const b = await hashFileOnDisk(path.join(destB, landed, rel));
       if (s !== a || s !== b) { identical = false; console.log(`      ${rel}: ${s} / ${a} / ${b}`); }
     }
     check(identical, "source == RAID_A == SHUTTLE_B (cascaded copy matches the ORIGINAL)");
