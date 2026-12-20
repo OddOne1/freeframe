@@ -97,9 +97,17 @@ function NotificationItem({ notification, onClose }: { notification: Notificatio
         <Icon className="h-3.5 w-3.5" />
       </div>
       <div className="flex flex-1 flex-col gap-0.5 min-w-0">
-        <p className="text-sm text-text-primary font-medium">{title}</p>
+        {/* overflow-wrap:anywhere — an asset name is usually a file name
+            with no spaces in it ("A001_C003_final_grade_v12.mov"), which
+            otherwise cannot break and runs out past the drawer's edge. */}
+        <p className="text-sm text-text-primary font-medium [overflow-wrap:anywhere]">{title}</p>
         {subtitle && (
-          <p className="text-xs text-text-secondary line-clamp-2">{subtitle}</p>
+          <p
+            className="text-xs text-text-secondary whitespace-pre-line [overflow-wrap:anywhere] line-clamp-6"
+            title={subtitle}
+          >
+            {subtitle}
+          </p>
         )}
         <p className="text-2xs text-text-tertiary mt-0.5">{formatRelativeTime(notification.created_at)}</p>
       </div>
@@ -189,7 +197,7 @@ export function NotificationDrawer({ open, onClose }: NotificationDrawerProps) {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden">
           {isLoading ? (
             <div className="space-y-1 p-2">
               {Array.from({ length: 5 }).map((_, i) => (
