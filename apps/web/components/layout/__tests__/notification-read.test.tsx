@@ -78,3 +78,15 @@ describe('reading a notification', () => {
     expect(code.indexOf('catch')).toBeLessThan(code.indexOf('window.location.href'))
   })
 })
+
+describe('long notification text', () => {
+  it('lets an unbroken file name wrap instead of running past the drawer', () => {
+    storeValue = {
+      ...storeValue,
+      notifications: [{ ...notification, asset_name: 'A001_C003_final_grade_v12_really_long_name.mov' }],
+    }
+    render(<NotificationDrawer open onClose={vi.fn()} />)
+    const title = screen.getByText(/A001_C003_final_grade/)
+    expect(title.className).toContain('[overflow-wrap:anywhere]')
+  })
+})
