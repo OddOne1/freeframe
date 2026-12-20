@@ -211,6 +211,12 @@ const check = (ok, label, detail = "") => {
     console.log("\n4. (22b) A running job no longer freezes the whole UI");
     const busy = await ev(`(() => {
       clearAll();
+      // A CI Mac has only its boot drive. Without a second drive there is
+      // nothing to make a destination of, and Start is disabled for THAT
+      // reason, which this check would misread as the job freezing the UI.
+      // So stand in a second drive, as if a card were plugged in.
+      const addedIdle = !volumes[1];
+      if (addedIdle) volumes.push({ name: "IDLE", mountPoint: "/Volumes/IDLE", deviceId: "", type: "external", totalBytes: 1e12, freeBytes: 1e12, fileSystem: "apfs" });
       const busyVol = volumes[0].mountPoint;
       const idleVol = (volumes[1] || {}).mountPoint || null;
       setSource(busyVol);
@@ -247,7 +253,9 @@ const check = (ok, label, detail = "") => {
       render();
       out.duplicateRefused = document.getElementById("start").disabled;
 
-      jobSnapshot = []; clearAll(); render();
+      jobSnapshot = []; clearAll();
+      if (addedIdle) volumes.pop();
+      render();
       return out;
     })()`);
     check(busy.menuShown, "the context menu opens during a job");
