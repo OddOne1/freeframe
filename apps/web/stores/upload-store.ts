@@ -446,7 +446,11 @@ async function uploadOnePart(
     signal,
   })
   if (!putResponse.ok) {
-    throw new Error(`Part ${partNumber} failed: ${putResponse.statusText}`)
+    // Storage (S3/MinIO) answers here, not FreeFrame; statusText is blank
+    // over HTTP/2, so say what happened with the status.
+    throw new Error(
+      `Part ${partNumber} failed: the file storage ${putResponse.status >= 500 ? "didn't answer" : 'refused it'} (error ${putResponse.status})`,
+    )
   }
   return putResponse.headers.get('ETag') ?? ''
 }

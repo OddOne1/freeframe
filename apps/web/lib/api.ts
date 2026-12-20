@@ -1,4 +1,5 @@
 import { getAccessToken, refreshAccessToken } from './auth'
+import { friendlyHttpError, NETWORK_UNREACHABLE } from './http-errors'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
 
@@ -48,27 +49,35 @@ async function request<T>(
   }
 
   const execute = async (token: string | null): Promise<Response> => {
-    return fetch(`${API_URL}${path}`, {
-    method,
-    cache: 'no-store',
-    headers: buildHeaders(token),
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    })
-      }
+    try {
+      return await fetch(`${API_URL}${path}`, {
+        method,
+        cache: 'no-store',
+        headers: buildHeaders(token),
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      })
+    } catch {
+      // Offline, DNS, CORS on a proxy error page: the browser says only
+      // "Failed to fetch". Status 0 means "never got an answer".
+      throw new ApiError(0, NETWORK_UNREACHABLE, 'network_error')
+    }
+  }
 
-        let token = getAccessToken()
-          let response = await execute(token)
+  let token = getAccessToken()
+  let response = await execute(token)
 
-            // On 401, attempt a token refresh and retry once
-              if (response.status === 401) {
-                  const newToken = await refreshAccessToken()    
-                  if (newToken) {
+  // On 401, attempt a token refresh and retry once
+  if (response.status === 401) {
+    const newToken = await refreshAccessToken()
+    if (newToken) {
       response = await execute(newToken)
     }
   }
 
   if (!response.ok) {
-    let detail = response.statusText
+    // Replaced below when the body is FreeFrame JSON; a proxy or
+    // Cloudflare page keeps this sentence.
+    let detail = friendlyHttpError(response.status)
     let code: string | undefined
     try {
       const errorBody = await response.json()
@@ -89,7 +98,7 @@ async function request<T>(
         }
       }
     } catch {
-      // ignore parse errors; use statusText as fallback
+      // not JSON: keep the plain-language fallback
     }
     throw new ApiError(response.status, detail, code)
   }
@@ -120,11 +129,15 @@ async function uploadRequest<T>(path: string, formData: FormData): Promise<T> {
   }
 
   const execute = async (token: string | null): Promise<Response> => {
-    return fetch(`${API_URL}${path}`, {
-      method: 'POST',
-      headers: buildHeaders(token),
-      body: formData,
-    })
+    try {
+      return await fetch(`${API_URL}${path}`, {
+        method: 'POST',
+        headers: buildHeaders(token),
+        body: formData,
+      })
+    } catch {
+      throw new ApiError(0, NETWORK_UNREACHABLE, 'network_error')
+    }
   }
 
   let token = getAccessToken()
@@ -136,7 +149,7 @@ async function uploadRequest<T>(path: string, formData: FormData): Promise<T> {
   }
 
   if (!response.ok) {
-    let detail = response.statusText
+    let detail = friendlyHttpError(response.status)
     try {
       const errorBody = await response.json()
       if (errorBody?.detail) detail = typeof errorBody.detail === 'string' ? errorBody.detail : JSON.stringify(errorBody.detail)
