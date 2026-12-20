@@ -546,7 +546,9 @@ function session() {
     check(delays.length === 2, "backed off between completes", String(delays.length));
     check(calls.abort === 0, "the session is kept so a resume can just complete it",
       String(calls.abort));
-    check(/complete refused|502/.test(String(err && err.message)),
+    // A plain-text 502 now reads as a sentence (http-errors.js), so the
+    // status is what proves this is the /complete error.
+    check(Boolean(err) && err.status === 502,
       "the original /complete error is what is thrown", String(err && err.message));
   });
 

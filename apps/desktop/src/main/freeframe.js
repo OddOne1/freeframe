@@ -16,6 +16,7 @@ const crypto = require("node:crypto");
 const { app, safeStorage } = require("electron");
 
 const { DEFAULT_SERVER: DEFAULT_BASE_URL, parseServerInput, resolveServer } = require("./server-url");
+const { friendlyHttpError } = require("./http-errors");
 
 // A JSON call to the API that hasn't answered in this long is treated as a
 // network failure. Without a ceiling a server that accepts the connection
@@ -116,10 +117,12 @@ async function rawRequest(method, endpoint, { body, token, headers = {} } = {}) 
  * read once: `readError` below is the message-only view of this.
  */
 async function readErrorParts(res) {
-  const fallback = { message: `${res.status} ${res.statusText}`, code: null };
+  // No FreeFrame JSON in the body (a Cloudflare or proxy page, usually):
+  // a sentence for the status, never the raw "530 <none>".
+  const fallback = { message: friendlyHttpError(res.status), code: null };
   try {
     const data = await res.json();
-    const detail = data.detail ?? data.message;
+    const detail = data && (data.detail ?? data.message);
     if (typeof detail === "string") return { message: detail, code: null };
     // FastAPI returns 422 validation errors as an ARRAY of
     // { loc, msg, type } objects. Passing that straight through rendered
@@ -204,6 +207,22 @@ async function refreshAccessTokenOnce() {
 }
 
 /**
+ * `rawRequest`, but a failure to reach the server at all (offline, DNS, a
+ * timeout) becomes a sentence a person can act on instead of undici's
+ * "fetch failed". `status` stays unset, so the uploader still treats it as
+ * weather and retries; the original error is kept as `cause`.
+ */
+async function reachServer(method, endpoint, opts) {
+  try {
+    return await rawRequest(method, endpoint, opts);
+  } catch (err) {
+    const wrapped = new Error(friendlyNetworkError(err), { cause: err });
+    wrapped.name = "NetworkError";
+    throw wrapped;
+  }
+}
+
+/**
  * Authenticated request with refresh-on-401-and-retry-once, mirroring
  * apps/web/lib/api.ts. The access token expires in ~15 minutes, so without
  * this the desktop app would silently start failing after a short idle —
@@ -211,11 +230,11 @@ async function refreshAccessTokenOnce() {
  */
 async function apiRequest(method, endpoint, body) {
   if (!state.accessToken && state.refreshToken) await refreshAccessToken();
-  let res = await rawRequest(method, endpoint, { body, token: state.accessToken });
+  let res = await reachServer(method, endpoint, { body, token: state.accessToken });
 
   if (res.status === 401 && state.refreshToken) {
     const fresh = await refreshAccessToken();
-    if (fresh) res = await rawRequest(method, endpoint, { body, token: fresh });
+    if (fresh) res = await reachServer(method, endpoint, { body, token: fresh });
   }
 
   if (!res.ok) {
@@ -650,7 +669,7 @@ async function openAssetStream(assetId) {
   // unauthenticated — adding the bearer token would be harmless but is not
   // what makes it work, and pretending otherwise would mislead.
   const res = await fetch(absolute);
-  if (!res.ok) throw new Error(`Download failed: ${res.status} ${res.statusText}`);
+  if (!res.ok) throw new Error(`Download failed. ${friendlyHttpError(res.status)}`);
   if (!res.body) throw new Error("Download returned an empty body");
 
   const { Readable, Transform } = require("node:stream");
@@ -1182,7 +1201,10 @@ async function uploadFile({
             forceRetry = true;
           } else {
             status = put.status;
-            detail = `${put.status} ${put.statusText}`;
+            // Storage (S3/MinIO) answers here, not FreeFrame.
+            detail = put.status >= 500
+              ? `the file storage didn't answer (error ${put.status})`
+              : `the file storage refused it (error ${put.status})`;
           }
         } catch (err) {
           // Our own cancel is not a retryable condition.

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { api, ApiError } from '../api'
+import { NETWORK_UNREACHABLE, SERVER_UNREACHABLE } from '../http-errors'
 
 vi.mock('../auth', () => ({
   getAccessToken: vi.fn(() => null),
@@ -67,6 +68,47 @@ describe('API client', () => {
     await expect(api.get('/missing')).rejects.toMatchObject({
       status: 404,
       detail: 'Resource not found',
+    })
+  })
+
+  it('a Cloudflare/proxy error page becomes a plain sentence', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 530,
+      statusText: '',
+      headers: { get: () => 'text/html' },
+      json: () => Promise.reject(new SyntaxError('Unexpected token <')),
+    }))
+
+    await expect(api.get('/projects')).rejects.toMatchObject({
+      status: 530,
+      detail: SERVER_UNREACHABLE,
+    })
+  })
+
+  it('a FreeFrame 502 with its own detail keeps it', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 502,
+      statusText: 'Bad Gateway',
+      headers: { get: () => 'application/json' },
+      json: () => Promise.resolve({ detail: { code: 'primary_unreachable', message: 'Could not reach the primary' } }),
+    }))
+
+    await expect(api.get('/sync')).rejects.toMatchObject({
+      status: 502,
+      code: 'primary_unreachable',
+      detail: 'Could not reach the primary',
+    })
+  })
+
+  it('no answer at all becomes ApiError status 0 with a plain sentence', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+
+    await expect(api.get('/projects')).rejects.toMatchObject({
+      status: 0,
+      code: 'network_error',
+      detail: NETWORK_UNREACHABLE,
     })
   })
 

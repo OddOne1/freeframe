@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { Send, User, X, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { friendlyHttpError, NETWORK_UNREACHABLE } from '@/lib/http-errors'
 import { Button } from '@/components/ui/button'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -159,7 +160,7 @@ export function GuestCommentInput({ token, shareSession, onCommentPosted, classN
       })
 
       if (!response.ok) {
-        let detail = response.statusText
+        let detail = friendlyHttpError(response.status)
         try {
           const err = await response.json()
           if (err?.detail) detail = typeof err.detail === 'string' ? err.detail : JSON.stringify(err.detail)
@@ -174,7 +175,8 @@ export function GuestCommentInput({ token, shareSession, onCommentPosted, classN
       setTimeout(() => setSuccess(false), 3000)
       onCommentPosted?.()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to post comment')
+      // fetch itself throwing (offline) says only "Failed to fetch".
+      setError(err instanceof TypeError ? NETWORK_UNREACHABLE : err instanceof Error ? err.message : 'Failed to post comment')
     } finally {
       setSubmitting(false)
     }
