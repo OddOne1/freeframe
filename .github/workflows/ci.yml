@@ -274,7 +274,9 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          # 22, not 20: the e2e scripts use the global WebSocket, which
+          # Node only ships unflagged from 22.
+          node-version: "22"
 
       - name: Install pnpm
         uses: pnpm/action-setup@v6
