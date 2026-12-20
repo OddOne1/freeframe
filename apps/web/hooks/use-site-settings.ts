@@ -181,6 +181,9 @@ export function useSiteSettings() {
     // so it is seeded server-side (see app/(auth)/layout.tsx) rather than
     // left to arrive after the first paint.
     requireTwoFactor: data?.require_2fa ?? false,
+    // False on a satellite server (backs up to its primary, never shares).
+    // The API refuses new share links there anyway; this only hides the UI.
+    sharingEnabled: data?.sharing_enabled ?? true,
     // Null for non-superadmins/anonymous callers -- see SiteSettingsResponse.
     totalStorageUsedBytes: data?.total_storage_used_bytes ?? null,
     updateOrgName,

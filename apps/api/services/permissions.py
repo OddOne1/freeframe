@@ -355,6 +355,12 @@ def validate_share_link(db: Session, token: str) -> ShareLink:
     ).first()
     if link and not share_link_content_is_live(db, link):
         link = None
+    if link:
+        # A satellite server shares nothing (docs/server-sync.md); its
+        # links answer exactly like a token that never existed.
+        from .sync_role import is_satellite
+        if is_satellite(db):
+            link = None
     if not link:
         raise _share_404()
     if not link.is_enabled:

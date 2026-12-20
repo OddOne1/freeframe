@@ -15,9 +15,31 @@ from sqlalchemy.orm import Session
 def is_satellite(db: Session) -> bool:
     from ..models.sync import SyncPeer, SyncPeerRole, SyncPeerStatus
 
-    return (
-        db.query(SyncPeer.id)
+    from sqlalchemy import func
+
+    n = (
+        db.query(func.count(SyncPeer.id))
         .filter(SyncPeer.role == SyncPeerRole.primary, SyncPeer.status == SyncPeerStatus.active)
-        .first()
-        is not None
+        .scalar()
     )
+    # Only a real count counts: anything else (a test double) is "not paired".
+    return isinstance(n, int) and n > 0
+
+
+SHARING_OFF_MESSAGE = (
+    "Sharing is switched off on a satellite server. Share from the primary "
+    "once the files are backed up."
+)
+
+
+def refuse_sharing_on_satellite(db: Session) -> None:
+    """Mathias (2026-12-18): no direct sharing from satellites. A satellite
+    is a travelling ingest box; links into it would die the moment it is
+    unplugged, and it is not hardened as a public-facing server."""
+    from fastapi import HTTPException
+
+    if is_satellite(db):
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "sharing_off_on_satellite", "message": SHARING_OFF_MESSAGE},
+        )
