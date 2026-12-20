@@ -21,6 +21,9 @@ on:
       - ".github/PULL_REQUEST_TEMPLATE.md"
       - ".github/FUNDING.yml"
       - ".github/dependabot.yml"
+  # Lets anyone with write access re-run the whole pipeline from the Actions
+  # tab without pushing a commit, e.g. after Actions was paused.
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
