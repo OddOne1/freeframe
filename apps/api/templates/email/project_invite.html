@@ -1,0 +1,16 @@
+{% extends "email/base.html" %}
+
+{% block content %}
+<h2>You've been invited to a project</h2>
+<p><strong>{{ inviter_name }}</strong> has invited you to the project <strong>{{ project_name }}</strong>.</p>
+{% if role %}
+<p><strong>Your role:</strong> {{ role }}</p>
+{% endif %}
+{% if message %}
+<p style="white-space: pre-wrap; border-left: 3px solid #ccc; padding-left: 12px;">{{ message }}</p>
+{% endif %}
+<p>
+    <a href="{{ invite_link }}" class="button">Review invite</a>
+</p>
+<p style="font-size: 13px; color: #666;">You can also accept or decline it from the notifications in FreeFrame.</p>
+{% endblock %}

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from enum import Enum as PyEnum
 from typing import Optional
-from sqlalchemy import String, Boolean, Enum, DateTime, ForeignKey, BigInteger, func, UniqueConstraint
+from sqlalchemy import String, Boolean, Enum, DateTime, ForeignKey, BigInteger, Text, Index, func, text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 try:
@@ -94,3 +94,44 @@ class ProjectMember(Base):
     invited_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     invited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ProjectInviteStatus(str, PyEnum):
+    pending = "pending"
+    accepted = "accepted"
+    declined = "declined"
+    revoked = "revoked"
+
+
+class ProjectInvite(Base):
+    """An offer to join a project that the invitee has not answered yet.
+
+    Kept apart from ProjectMember on purpose: every permission check in the
+    codebase treats a live project_members row as access, so a pending
+    invite must never be one. Accepting creates (or reactivates) the
+    membership; declining or revoking leaves no access behind.
+
+    Rows are kept after they are answered so the bell can still say what
+    happened. At most one pending invite per (project, user).
+    """
+    __tablename__ = "project_invites"
+    __table_args__ = (
+        Index(
+            "uq_project_invites_one_pending",
+            "project_id", "user_id",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
+        ),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    role: Mapped[ProjectRole] = mapped_column(Enum(ProjectRole), nullable=False)
+    invited_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[ProjectInviteStatus] = mapped_column(
+        Enum(ProjectInviteStatus, name="projectinvitestatus"),
+        nullable=False, default=ProjectInviteStatus.pending,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    responded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

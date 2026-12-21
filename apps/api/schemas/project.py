@@ -1,7 +1,7 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import uuid
 from datetime import datetime
-from ..models.project import ProjectType, ProjectRole
+from ..models.project import ProjectType, ProjectRole, ProjectInviteStatus
 
 class ProjectCreate(BaseModel):
     name: str
@@ -81,9 +81,27 @@ class ProjectMemberResponse(BaseModel):
     role: ProjectRole
     model_config = {"from_attributes": True}
 
+class UpdateProjectMemberRequest(BaseModel):
+    role: ProjectRole
+
 class AddProjectMemberRequest(BaseModel):
     user_id: uuid.UUID
     role: ProjectRole = ProjectRole.viewer
+    # Optional note shown with the invite (bell, invite page, email).
+    message: str | None = Field(default=None, max_length=2000)
 
-class UpdateProjectMemberRequest(BaseModel):
+class ProjectInviteResponse(BaseModel):
+    """One invite, as the project's managers and the invitee both see it."""
+    id: uuid.UUID
+    project_id: uuid.UUID
+    user_id: uuid.UUID
     role: ProjectRole
+    status: ProjectInviteStatus
+    message: str | None = None
+    created_at: datetime | None = None
+    responded_at: datetime | None = None
+    project_name: str | None = None
+    invited_by_name: str | None = None
+    user_name: str | None = None
+    user_email: str | None = None
+    user_avatar_url: str | None = None

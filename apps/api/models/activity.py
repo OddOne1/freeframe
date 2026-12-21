@@ -27,6 +27,9 @@ class NotificationType(str, PyEnum):
     approval = "approval"
     # §108 — a new version of an asset finished processing.
     new_version = "new_version"
+    # Someone invited this user to a project. Not tied to an asset, so
+    # asset_id is NULL and project_id/actor_id/invite_id carry the context.
+    project_invite = "project_invite"
 
 class Mention(Base):
     __tablename__ = "mentions"
@@ -77,7 +80,14 @@ class Notification(Base):
     # meaningless, so it goes away with the user rather than being nulled.
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     type: Mapped[NotificationType] = mapped_column(Enum(NotificationType), nullable=False)
-    asset_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("assets.id"), nullable=False, index=True)
+    # NULL only for project-level notifications (project_added).
+    asset_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("assets.id"), nullable=True, index=True)
     comment_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("comments.id"), nullable=True)
+    # Set for project-level notifications. CASCADE: a notification about a
+    # project (or invite) that is gone has nowhere to point.
+    project_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True)
+    # Who caused it, when there is no comment to read the author from.
+    actor_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    invite_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("project_invites.id", ondelete="CASCADE"), nullable=True)
     read: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
