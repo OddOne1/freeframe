@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Avatar } from '@/components/shared/avatar'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
-import type { ProjectRole, User } from '@/types'
+import type { ProjectInvite, ProjectRole, User } from '@/types'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -138,8 +138,30 @@ function AddView({
   const [message, setMessage] = React.useState('')
   const [adding, setAdding] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  const [sent, setSent] = React.useState<string | null>(null)
+  // Adding someone sends an invite; they join only once they accept.
+  const [invites, setInvites] = React.useState<ProjectInvite[]>([])
   const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const containerRef = React.useRef<HTMLDivElement>(null)
+
+  const fetchInvites = React.useCallback(async () => {
+    try {
+      setInvites(await api.get<ProjectInvite[]>(`/projects/${projectId}/invites`))
+    } catch {
+      setInvites([])
+    }
+  }, [projectId])
+
+  React.useEffect(() => { void fetchInvites() }, [fetchInvites])
+
+  async function handleRevoke(inviteId: string) {
+    try {
+      await api.delete(`/projects/${projectId}/invites/${inviteId}`)
+    } catch {
+      // Already answered or gone: the refetch shows the truth either way.
+    }
+    void fetchInvites()
+  }
 
   // Close suggestions on outside click
   React.useEffect(() => {
@@ -165,7 +187,10 @@ function AddView({
       try {
         const users = await api.get<User[]>(`/users/search?q=${encodeURIComponent(query)}`)
         // Filter out users already in the project
-        const existingUserIds = new Set(membersList.map((m) => m.user_id))
+        const existingUserIds = new Set([
+          ...membersList.map((m) => m.user_id),
+          ...invites.map((i) => i.user_id),
+        ])
         const filtered = users.filter((u) => !existingUserIds.has(u.id))
         setSuggestions(filtered)
         setShowSuggestions(filtered.length > 0)
@@ -188,16 +213,19 @@ function AddView({
     setAdding(true)
     setError(null)
     try {
-      await api.post(`/projects/${projectId}/members`, {
+      await api.post(`/projects/${projectId}/invites`, {
         user_id: selectedUser.id,
         role,
+        message: message.trim() || undefined,
       })
+      setSent(`Invite sent to ${selectedUser.name || selectedUser.email}`)
       setSelectedUser(null)
       setQuery('')
       setMessage('')
+      void fetchInvites()
       onMemberAdded()
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to add member'
+      const msg = err instanceof Error ? err.message : 'Failed to send invite'
       setError(msg)
     } finally {
       setAdding(false)
@@ -226,13 +254,14 @@ function AddView({
               setQuery(e.target.value)
               setSelectedUser(null)
               setError(null)
+              setSent(null)
             }}
             placeholder="Name or email"
             className="flex-1 bg-transparent text-sm text-text-primary placeholder:text-text-tertiary outline-none"
           />
           <RoleDropdown value={role} onChange={setRole} />
         </div>
-        <p className="mt-1.5 text-xs text-text-tertiary">Add a new or existing Member</p>
+        <p className="mt-1.5 text-xs text-text-tertiary">They join once they accept the invite</p>
 
         {/* Suggestions dropdown */}
         {showSuggestions && suggestions.length > 0 && (
@@ -259,6 +288,7 @@ function AddView({
         )}
 
         {error && <p className="mt-2 text-xs text-status-error">{error}</p>}
+        {sent && !error && <p className="mt-2 text-xs text-status-success">{sent}</p>}
       </div>
 
       {/* Message field */}
@@ -283,9 +313,32 @@ function AddView({
           loading={adding}
           onClick={handleAdd}
         >
-          Add
+          Invite
         </Button>
       </div>
+
+      {invites.length > 0 && (
+        <div className="px-6 pb-4">
+          <p className="text-xs font-medium text-text-tertiary mb-1.5">Pending invites</p>
+          <div className="space-y-0.5">
+            {invites.map((inv) => (
+              <div key={inv.id} className="flex items-center gap-3 px-3 py-1.5 rounded-lg">
+                <Avatar name={inv.user_name ?? inv.user_email ?? ''} src={inv.user_avatar_url} size="sm" />
+                <span className="text-sm text-text-primary truncate flex-1">{inv.user_name || inv.user_email}</span>
+                <span className="text-xs text-text-tertiary">{inv.role}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleRevoke(inv.id)}
+                  className="text-xs text-text-tertiary hover:text-status-error transition-colors"
+                  title="Withdraw invite"
+                >
+                  Withdraw
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Footer: member avatars + count + manage */}
       <div className="flex items-center justify-between px-6 py-3 border-t border-border bg-bg-tertiary/50 rounded-b-xl">

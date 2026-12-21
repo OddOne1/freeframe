@@ -173,7 +173,8 @@ class TranscriptResponse(BaseModel):
 class NotificationResponse(BaseModel):
     id: uuid.UUID
     type: NotificationType
-    asset_id: uuid.UUID
+    # NULL for project-level notifications (project_added).
+    asset_id: Optional[uuid.UUID] = None
     comment_id: Optional[uuid.UUID] = None
     read: bool
     created_at: datetime
@@ -182,6 +183,12 @@ class NotificationResponse(BaseModel):
     actor_name: Optional[str] = None
     comment_preview: Optional[str] = None
     project_id: Optional[uuid.UUID] = None
+    project_name: Optional[str] = None
+    # project_invite only: the invite and where it stands
+    # (pending / accepted / declined), so the bell can offer Accept/Decline.
+    invite_id: Optional[uuid.UUID] = None
+    invite_status: Optional[str] = None
+    invite_role: Optional[str] = None
 
 
 class CheckExistingRequest(BaseModel):

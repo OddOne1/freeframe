@@ -8,6 +8,7 @@ import {
   MessageSquare,
   CheckCircle,
   FileUp,
+  FolderPlus,
 } from 'lucide-react'
 import { useNotificationStore } from '@/stores/notification-store'
 import { usePageTitle } from '@/hooks/use-page-title'
@@ -15,6 +16,7 @@ import { formatRelativeTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/shared/empty-state'
 import { cn } from '@/lib/utils'
+import { ProjectInviteActions } from '@/components/projects/project-invite-actions'
 import type { Notification, NotificationType } from '@/types'
 
 const notificationIcons: Record<NotificationType, React.ElementType> = {
@@ -24,6 +26,7 @@ const notificationIcons: Record<NotificationType, React.ElementType> = {
   comment: MessageSquare,
   approval: CheckCircle,
   new_version: FileUp,
+  project_invite: FolderPlus,
 }
 
 const notificationLabels: Record<NotificationType, string> = {
@@ -33,14 +36,17 @@ const notificationLabels: Record<NotificationType, string> = {
   comment: 'commented on an asset',
   approval: 'updated approval status',
   new_version: 'uploaded a new version',
+  project_invite: 'invited you to a project',
 }
 
 function NotificationItem({ notification }: { notification: Notification }) {
   const { markAsRead } = useNotificationStore()
   const Icon = notificationIcons[notification.type]
+  const isInvite = notification.type === 'project_invite' && !!notification.invite_id
+  const Row = isInvite ? 'div' : 'button'
 
   return (
-    <button
+    <Row
       onClick={() => {
         // §120 — markAsRead now rethrows so callers can react; the store has
         // already rolled the dot back, so there is nothing to do here beyond
@@ -67,8 +73,25 @@ function NotificationItem({ notification }: { notification: Notification }) {
 
       <div className="flex flex-1 flex-col gap-0.5 min-w-0">
         <p className="text-sm text-text-primary">
-          {notificationLabels[notification.type]}
+          {isInvite
+            ? `${notification.actor_name || 'Someone'} invited you to ${notification.project_name || 'a project'}`
+            : notificationLabels[notification.type]}
         </p>
+        {isInvite && notification.comment_preview && (
+          <p className="text-xs text-text-secondary line-clamp-2">{notification.comment_preview}</p>
+        )}
+        {isInvite && notification.project_id && (
+          <div className="mt-1.5">
+            <ProjectInviteActions
+              inviteId={notification.invite_id!}
+              projectId={notification.project_id}
+              status={notification.invite_status}
+              onAnswered={() => {
+                if (!notification.read) void markAsRead(notification.id).catch(() => {})
+              }}
+            />
+          </div>
+        )}
         <p className="text-xs text-text-tertiary">
           {formatRelativeTime(notification.created_at)}
         </p>
@@ -77,7 +100,7 @@ function NotificationItem({ notification }: { notification: Notification }) {
       {!notification.read && (
         <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent" />
       )}
-    </button>
+    </Row>
   )
 }
 

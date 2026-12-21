@@ -114,6 +114,7 @@ celery_app.conf.update(
         "apps.api.tasks.email_tasks.send_share_email": {"queue": "email_low"},
         "apps.api.tasks.email_tasks.send_approval_email": {"queue": "email_low"},
         "apps.api.tasks.email_tasks.send_project_added_email": {"queue": "email_low"},
+        "apps.api.tasks.email_tasks.send_project_invite_email": {"queue": "email_low"},
         # §114 — a task with no route here falls through to
         # task_default_queue="default", and NO CONTAINER CONSUMES "default".
         # docker-compose.prod.yml starts exactly three consumers, for

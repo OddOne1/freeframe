@@ -595,6 +595,41 @@ def send_approval_email(
 
 
 @shared_task(bind=True, queue="email_low", max_retries=3, default_retry_delay=120)
+def send_project_invite_email(
+    self,
+    to_email: str,
+    inviter_name: str,
+    project_name: str,
+    invite_link: str,
+    role: Optional[str] = None,
+    message: Optional[str] = None,
+):
+    """Invite to a project; the link opens the in-app Accept / Decline page."""
+    try:
+        subject = f"{inviter_name} invited you to {project_name}"
+        html_body = render_template(
+            "email/project_invite.html",
+            subject=subject,
+            inviter_name=inviter_name,
+            project_name=project_name,
+            invite_link=invite_link,
+            role=role,
+            message=message,
+        )
+        text_body = f"{inviter_name} invited you to {project_name}."
+        if message:
+            text_body += f"\n\n{message}"
+        text_body += f"\n\nAccept or decline: {invite_link}"
+
+        success = _send_email(to_email, subject, html_body, text_body)
+        if not success:
+            raise Exception("Email sending failed")
+        return {"status": "sent", "to": to_email}
+    except Exception as exc:
+        self.retry(exc=exc)
+
+
+@shared_task(bind=True, queue="email_low", max_retries=3, default_retry_delay=120)
 def send_project_added_email(
     self,
     to_email: str,

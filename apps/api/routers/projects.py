@@ -27,8 +27,8 @@ from ..middleware.auth import get_current_user
 from ..models.user import User, UserGlobalRole
 from ..models.project import Project, ProjectMember, ProjectRole
 from ..models.asset import Asset, AssetVersion, MediaFile
-from ..schemas.project import ProjectCreate, ProjectUpdate, ProjectResponse, ProjectMemberResponse, AddProjectMemberRequest, UpdateProjectMemberRequest, TransferOwnershipRequest
-from ..tasks.email_tasks import send_project_added_email
+from ..schemas.project import ProjectCreate, ProjectUpdate, ProjectResponse, ProjectMemberResponse, AddProjectMemberRequest, UpdateProjectMemberRequest, TransferOwnershipRequest, ProjectInviteResponse
+from .project_invites import create_project_invite, _invite_response
 from ..tasks.celery_app import send_task_safe
 from ..services.s3_service import put_object, delete_object
 from ..services.storage_prefix import SlugUnavailable, claim_user_slug, is_locked
@@ -452,42 +452,18 @@ def list_project_members(project_id: uuid.UUID, db: Session = Depends(get_db), c
     ).all()
     return members
 
-@router.post("/{project_id}/members", response_model=ProjectMemberResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/{project_id}/members", response_model=ProjectInviteResponse, status_code=status.HTTP_201_CREATED)
 def add_project_member(project_id: uuid.UUID, body: AddProjectMemberRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    _get_project(db, project_id)
-    _require_project_member_manager(db, project_id, current_user)
-    if body.role == ProjectRole.owner:
-        raise HTTPException(status_code=400, detail="Use Transfer Ownership to make someone the project owner")
-    existing = db.query(ProjectMember).filter(ProjectMember.project_id == project_id, ProjectMember.user_id == body.user_id).first()
-    if existing:
-        if existing.deleted_at is None:
-            raise HTTPException(status_code=400, detail="User already a project member")
-        # Reactivate soft-deleted membership
-        existing.deleted_at = None
-        existing.role = body.role
-        db.commit()
-        db.refresh(existing)
-        member = existing
-    else:
-        member = ProjectMember(project_id=project_id, user_id=body.user_id, role=body.role, invited_by=current_user.id)
-        db.add(member)
-        db.commit()
-        db.refresh(member)
+    """Kept for older clients; same as POST /projects/{id}/invites.
 
-    # Send project added email (for both new and reactivated members)
+    Adding someone no longer makes them a member directly: it sends an
+    invite they accept or decline (see routers/project_invites.py), so the
+    response is the pending invite, not a membership.
+    """
     project = _get_project(db, project_id)
-    added_user = db.query(User).filter(User.id == body.user_id).first()
-    if added_user:
-        project_link = f"{settings.frontend_url}/projects/{project_id}"
-        send_task_safe(send_project_added_email,
-            to_email=added_user.email,
-            adder_name=current_user.name,
-            project_name=project.name,
-            project_link=project_link,
-            role=body.role.value if body.role else None,
-        )
-
-    return member
+    _require_project_member_manager(db, project_id, current_user)
+    invite = create_project_invite(db, project, body, current_user)
+    return _invite_response(db, invite, with_user=True)
 
 @router.patch("/{project_id}/members/{user_id}", response_model=ProjectMemberResponse)
 def update_project_member(project_id: uuid.UUID, user_id: uuid.UUID, body: UpdateProjectMemberRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):

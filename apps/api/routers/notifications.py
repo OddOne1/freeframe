@@ -4,8 +4,9 @@ from ..database import get_db
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.asset import Asset
-from ..models.activity import Notification
+from ..models.activity import Notification, NotificationType
 from ..models.comment import Comment
+from ..models.project import Project, ProjectInvite, ProjectInviteStatus
 from ..schemas.asset import NotificationResponse
 import uuid
 
@@ -31,11 +32,40 @@ def list_notifications(
         comment_preview = None
         project_id = None
 
+        project_name = None
+        invite_id = None
+        invite_status = None
+        invite_role = None
+
         if n.asset_id:
             asset = db.query(Asset).filter(Asset.id == n.asset_id).first()
             if asset:
                 asset_name = asset.name
                 project_id = asset.project_id
+
+        if n.project_id:
+            project = db.query(Project).filter(
+                Project.id == n.project_id, Project.deleted_at.is_(None)
+            ).first()
+            if project is None:
+                # Project deleted since: nothing to open, so don't show it.
+                continue
+            if n.type == NotificationType.project_invite:
+                invite = db.query(ProjectInvite).filter(ProjectInvite.id == n.invite_id).first() if n.invite_id else None
+                if invite is None or invite.status == ProjectInviteStatus.revoked:
+                    # Withdrawn: nothing left to accept, so don't show it.
+                    continue
+                invite_id = invite.id
+                invite_status = invite.status.value
+                invite_role = invite.role.value
+                comment_preview = invite.message[:100] if invite.message else None
+            project_id = project.id
+            project_name = project.name
+
+        if n.actor_id and actor_name is None:
+            actor = db.query(User).filter(User.id == n.actor_id).first()
+            if actor:
+                actor_name = actor.name
 
         if n.comment_id:
             comment = db.query(Comment).filter(Comment.id == n.comment_id).first()
@@ -58,6 +88,10 @@ def list_notifications(
             actor_name=actor_name,
             comment_preview=comment_preview,
             project_id=project_id,
+            project_name=project_name,
+            invite_id=invite_id,
+            invite_status=invite_status,
+            invite_role=invite_role,
         ))
 
     return results
