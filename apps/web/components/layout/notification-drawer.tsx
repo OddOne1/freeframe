@@ -8,11 +8,13 @@ import {
   MessageSquare,
   CheckCircle,
   FileUp,
+  FolderPlus,
   X,
   Settings,
 } from 'lucide-react'
 import Link from 'next/link'
 import { useNotificationStore } from '@/stores/notification-store'
+import { ProjectInviteActions } from '@/components/projects/project-invite-actions'
 import { formatRelativeTime } from '@/lib/utils'
 import { cn } from '@/lib/utils'
 import type { Notification, NotificationType } from '@/types'
@@ -24,6 +26,7 @@ const notificationIcons: Record<NotificationType, React.ElementType> = {
   comment: MessageSquare,
   approval: CheckCircle,
   new_version: FileUp,
+  project_invite: FolderPlus,
 }
 
 function getNotificationText(n: Notification): { title: string; subtitle: string | null } {
@@ -42,6 +45,11 @@ function getNotificationText(n: Notification): { title: string; subtitle: string
       return { title: `${asset} is due soon`, subtitle: null }
     case 'new_version':
       return { title: `${actor} uploaded a new version of ${asset}`, subtitle: null }
+    case 'project_invite':
+      return {
+        title: `${actor} invited you to ${n.project_name || 'a project'}${n.invite_role ? ` as ${n.invite_role}` : ''}`,
+        subtitle: n.comment_preview || null,
+      }
     default:
       return { title: 'New notification', subtitle: null }
   }
@@ -73,11 +81,23 @@ function NotificationItem({ notification, onClose }: { notification: Notificatio
       const qs = notification.comment_id ? `?commentId=${notification.comment_id}` : ''
       window.location.href = `/projects/${notification.project_id}/assets/${notification.asset_id}${qs}`
       onClose()
+    } else if (
+      notification.type === 'project_invite' &&
+      notification.project_id &&
+      notification.invite_status === 'accepted'
+    ) {
+      window.location.href = `/projects/${notification.project_id}`
+      onClose()
     }
   }
 
+  // An invite carries its own Accept / Decline buttons, which can't sit
+  // inside a <button>; the row is a plain container then.
+  const isInvite = notification.type === 'project_invite' && !!notification.invite_id
+  const Row = isInvite ? 'div' : 'button'
+
   return (
-    <button
+    <Row
       onClick={() => void handleClick()}
       className={cn(
         'flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-bg-hover',
@@ -90,6 +110,7 @@ function NotificationItem({ notification, onClose }: { notification: Notificatio
           notification.type === 'mention' && 'bg-accent-muted text-accent',
           notification.type === 'approval' && 'bg-status-success/15 text-status-success',
           notification.type === 'comment' && 'bg-bg-tertiary text-text-secondary',
+          notification.type === 'project_invite' && 'bg-accent-muted text-accent',
           (notification.type === 'assignment' || notification.type === 'due_soon') &&
             'bg-status-warning/15 text-status-warning',
         )}
@@ -101,12 +122,25 @@ function NotificationItem({ notification, onClose }: { notification: Notificatio
         {subtitle && (
           <p className="text-xs text-text-secondary line-clamp-2">{subtitle}</p>
         )}
+        {isInvite && notification.project_id && (
+          <div className="mt-1.5">
+            <ProjectInviteActions
+              inviteId={notification.invite_id!}
+              projectId={notification.project_id}
+              status={notification.invite_status}
+              onAnswered={() => {
+                // The server already marked it read; this clears the dot.
+                if (!notification.read) void markAsRead(notification.id).catch(() => {})
+              }}
+            />
+          </div>
+        )}
         <p className="text-2xs text-text-tertiary mt-0.5">{formatRelativeTime(notification.created_at)}</p>
       </div>
       {!notification.read && (
         <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-accent" />
       )}
-    </button>
+    </Row>
   )
 }
 

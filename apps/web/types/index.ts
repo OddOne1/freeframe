@@ -18,7 +18,7 @@ export type ProjectType = "personal" | "team";
 
 export type SharePermission = "view" | "comment" | "approve";
 
-export type NotificationType = "mention" | "assignment" | "due_soon" | "comment" | "approval" | "new_version";
+export type NotificationType = "mention" | "assignment" | "due_soon" | "comment" | "approval" | "new_version" | "project_invite";
 
 export type UserStatus = "active" | "deactivated" | "pending_invite" | "pending_verification";
 
@@ -815,7 +815,8 @@ export interface Notification {
   id: string;
   user_id: string;
   comment_id: string | null;
-  asset_id: string;
+  /** null for project-level notifications (project_invite). */
+  asset_id: string | null;
   type: NotificationType;
   read: boolean;
   created_at: string;
@@ -823,6 +824,29 @@ export interface Notification {
   actor_name: string | null;
   comment_preview: string | null;
   project_id: string | null;
+  project_name?: string | null;
+  /** project_invite only. */
+  invite_id?: string | null;
+  invite_status?: ProjectInviteStatus | null;
+  invite_role?: ProjectRole | null;
+}
+
+export type ProjectInviteStatus = "pending" | "accepted" | "declined" | "revoked";
+
+export interface ProjectInvite {
+  id: string;
+  project_id: string;
+  user_id: string;
+  role: ProjectRole;
+  status: ProjectInviteStatus;
+  message: string | null;
+  created_at: string | null;
+  responded_at: string | null;
+  project_name: string | null;
+  invited_by_name: string | null;
+  user_name?: string | null;
+  user_email?: string | null;
+  user_avatar_url?: string | null;
 }
 
 // ─── Branding & Watermarking ──────────────────────────────────────────────────
