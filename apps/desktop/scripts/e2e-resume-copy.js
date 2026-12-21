@@ -40,11 +40,19 @@ const check = (ok, label, detail = "") => {
   console.log(`  ${ok ? "PASS" : "FAIL"}  ${label}${detail ? "  — " + detail : ""}`);
 };
 
+// Every launch shares ONE throwaway profile, so the "next launch" really
+// is the same app finding its own journal, while journals from anything
+// else (the developer's own interrupted jobs, or an earlier test) are not
+// there. With them present, section 2c's maybeOfferResume("launch") could
+// open the modal for an unrelated job and wait on it forever: the hang a
+// clean CI Mac showed. It also keeps this test out of the real app's data.
+const USER_DATA = fss.mkdtempSync(path.join(os.tmpdir(), "ff-resume-profile-"));
+
 async function launch() {
   const port = PORT_BASE + (portSeq++);
   const child = spawnElectron(
     path.join(APP, "node_modules", ".bin", "electron"),
-    [APP, `--remote-debugging-port=${port}`], { stdio: "ignore" },
+    [APP, `--remote-debugging-port=${port}`, `--user-data-dir=${USER_DATA}`], { stdio: "ignore" },
   );
   let page;
   for (let i = 0; i < 80; i++) {
@@ -206,8 +214,15 @@ const journalsIn = (dir) => {
     "…and how much had already verified", String(found[0] && found[0].verifiedCount));
 
   // The prompt itself, driven the way launch drives it.
-  await B.ev(`(async () => { await maybeOfferResume("launch"); return true; })()`);
-  await sleep(500);
+  // Not awaited: when it opens the dialog, maybeOfferResume resolves only
+  // once someone answers it, so awaiting here would hang the test whenever
+  // this call (rather than the app's own launch sweep) is the one that opens it.
+  await B.ev(`(() => { maybeOfferResume("launch"); return true; })()`);
+  for (let i = 0; i < 50; i++) {
+    if (await B.ev(`document.getElementById("resume-backdrop").classList.contains("open")`)) break;
+    await sleep(100);
+  }
+  await sleep(300);
   const prompt = await B.ev(`(() => {
     const b = document.getElementById("resume-backdrop");
     return { open: b.classList.contains("open"),
@@ -283,8 +298,9 @@ const journalsIn = (dir) => {
     // own), and one of those being offered is the feature working. What
     // must not happen is the PARKED one seizing the window again.
     const shown = await C.ev(`(async () => {
-      await maybeOfferResume("launch");
-      await new Promise(r => setTimeout(r, 400));
+      // Not awaited, for the same reason as in section 2.
+      maybeOfferResume("launch");
+      await new Promise(r => setTimeout(r, 1500));
       const open = document.getElementById("resume-backdrop").classList.contains("open");
       return { open, body: document.getElementById("resume-body").textContent };
     })()`);

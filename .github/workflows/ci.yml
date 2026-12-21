@@ -258,6 +258,48 @@ jobs:
             exit 1
           fi
 
+  # ─── Mac app ──────────────────────────────────────────────────────────────────
+  desktop-test:
+    # The Mac app's own suite (apps/desktop `pnpm test`): unit tests plus the
+    # e2e scripts that boot a real Electron window and drive it over CDP.
+    # macOS rather than Linux on purpose: the volume list, eject and several
+    # e2e checks read /Volumes and call diskutil, which only exist on a Mac.
+    name: Mac App Tests
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/desktop
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          # 22, not 20: the e2e scripts use the global WebSocket, which
+          # Node only ships unflagged from 22.
+          node-version: "22"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # A fresh install has to fetch the Electron binary by itself
+      # (apps/desktop/pnpm-workspace.yaml allows its build script). If this
+      # fails, `pnpm dev` on a fresh clone fails the same way.
+      - name: Electron binary was installed
+        run: |
+          test -x node_modules/electron/dist/Electron.app/Contents/MacOS/Electron \
+            || { echo "::error::Electron's install script did not run — check allowBuilds in apps/desktop/pnpm-workspace.yaml"; exit 1; }
+
+      - name: Run tests
+        run: pnpm test
+
   # ─── Lint ─────────────────────────────────────────────────────────────────────
   lint:
     name: Lint

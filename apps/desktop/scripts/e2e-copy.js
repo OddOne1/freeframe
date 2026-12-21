@@ -201,6 +201,13 @@ async function main() {
     check(await cdp.eval("typeof window.ipcRenderer") === "undefined", "raw ipcRenderer not exposed");
 
     console.log("\n2. Three-zone layout present");
+    // The preload's bridge exists before index.html has finished parsing,
+    // so section 1 can pass on a half-built page. Wait for the document
+    // before asserting what is in it (a CI Mac caught this race).
+    for (let i = 0; i < 100; i++) {
+      if (await cdp.eval("document.readyState === 'complete'")) break;
+      await sleep(100);
+    }
     check(await cdp.eval("!!document.getElementById('zone-source')"), "Sources zone");
     check(await cdp.eval("!!document.getElementById('zone-volumes')"), "center volume column");
     check(await cdp.eval("!!document.getElementById('zone-dest')"), "Destinations zone");
@@ -326,6 +333,9 @@ async function main() {
 
     console.log("\n7. Bytes on disk are actually identical");
     const { hashFileOnDisk } = require("../src/main/copy-engine");
+    // A copy lands inside a folder named after the source (CARD/…), the
+    // same layout e2e-resume-copy.js checks, not loose in the destination root.
+    const landed = path.basename(source);
     let identical = true;
     // An offload lands in a folder named after its source (CARD/…) inside
     // each destination, not loose at the destination's root.

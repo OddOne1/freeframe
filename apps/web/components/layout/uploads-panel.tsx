@@ -22,6 +22,7 @@ import { cn, formatRelativeTime, formatSpeed, formatEta } from '@/lib/utils'
 import { useFormatBytes } from '@/hooks/use-byte-units'
 import { useUploadStore, type UploadFile, type UploadStatus } from '@/stores/upload-store'
 import { fileFromHandle, type UploadSession } from '@/lib/upload-sessions'
+import { useResizableWidth } from '@/hooks/use-resizable-width'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -111,10 +112,17 @@ function UploadItem({ upload }: { upload: UploadFile }) {
       {/* Info */}
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2">
-          <p className="text-sm font-medium text-text-primary truncate flex-1">{upload.assetName}</p>
-          <StatusBadge status={upload.status} />
+          <p className="text-sm font-medium text-text-primary truncate flex-1 min-w-0" title={upload.assetName}>
+            {upload.assetName}
+          </p>
+          <span className="shrink-0 whitespace-nowrap">
+            <StatusBadge status={upload.status} />
+          </span>
         </div>
-        <p className="text-xs text-text-tertiary truncate mt-0.5">
+        <p
+          className="text-xs text-text-tertiary truncate mt-0.5"
+          title={`${upload.projectName || upload.projectId.slice(0, 8)} · ${formatBytes(upload.fileSize)}`}
+        >
           {upload.projectName || upload.projectId.slice(0, 8)} &middot; {formatBytes(upload.fileSize)}
         </p>
 
@@ -132,9 +140,12 @@ function UploadItem({ upload }: { upload: UploadFile }) {
         )}
 
         {/* Detail line */}
-        <div className="flex items-center gap-1 mt-1">
+        {/* Detail line — wraps rather than truncating, because this is
+            where the reason an upload stopped is shown and a cut-off error
+            is no help to anyone. */}
+        <div className="flex items-start gap-1 mt-1 min-w-0 [overflow-wrap:anywhere]">
           {upload.status === 'uploading' && (
-            <span className="text-[11px] text-text-secondary truncate">
+            <span className="text-[11px] text-text-secondary">
               Uploading {upload.progress}%
               {upload.speedBps != null && ` · ${formatSpeed(upload.speedBps)}`}
               {upload.etaSeconds != null && ` · ${formatEta(upload.etaSeconds)} left`}
@@ -146,7 +157,7 @@ function UploadItem({ upload }: { upload: UploadFile }) {
             </span>
           )}
           {upload.status === 'paused' && upload.pauseReason === 'retrying' && (
-            <span className="text-[11px] text-amber-400 truncate">
+            <span className="text-[11px] text-amber-400">
               {upload.error ?? 'Connection interrupted — retrying…'}
             </span>
           )}
@@ -161,7 +172,7 @@ function UploadItem({ upload }: { upload: UploadFile }) {
             </span>
           )}
           {upload.status === 'failed' && upload.error && (
-            <span className="text-[11px] text-status-error truncate">{upload.error}</span>
+            <span className="text-[11px] text-status-error">{upload.error}</span>
           )}
         </div>
       </div>
@@ -288,7 +299,7 @@ function InterruptedItem({ session }: { session: UploadSession }) {
           <p className="text-[11px] text-text-tertiary mt-1">
             Select the same file to continue — only the missing parts are sent.
           </p>
-          {error && <p className="text-[11px] text-error mt-1">{error}</p>}
+          {error && <p className="text-[11px] text-error mt-1 [overflow-wrap:anywhere]">{error}</p>}
           <div className="flex items-center gap-2 mt-2">
             <button
               onClick={onResume}
@@ -333,6 +344,16 @@ export function UploadsPanel() {
   const [filter, setFilter] = React.useState<FilterTab>('all')
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const sentinelRef = React.useRef<HTMLDivElement>(null)
+  // Draggable right edge (desktop only). 52px for the sidebar rail plus
+  // 48px of backdrop left over on the right, so there is always somewhere
+  // to click to close the panel.
+  const { width: panelWidth, dragging, handleProps } = useResizableWidth({
+    storageKey: 'freeframe.uploadsPanelWidth',
+    defaultWidth: 380,
+    minWidth: 320,
+    maxWidth: 960,
+    reservedSpace: 100,
+  })
 
   // Fetch backend history when panel opens
   //
@@ -407,7 +428,30 @@ export function UploadsPanel() {
       />
 
       {/* Panel */}
-      <div className="fixed left-0 top-0 z-50 h-dvh w-full max-w-[380px] border-r border-border bg-bg-secondary shadow-2xl flex flex-col animate-in slide-in-from-left-4 duration-150 md:left-[52px] md:w-[380px]">
+      <div
+        data-testid="uploads-panel"
+        style={{ '--uploads-panel-w': `${panelWidth}px` } as React.CSSProperties}
+        className={cn(
+          'fixed left-0 top-0 z-50 h-dvh w-full max-w-[380px] border-r border-border bg-bg-secondary shadow-2xl flex flex-col animate-in slide-in-from-left-4 duration-150',
+          'md:left-[52px] md:w-[var(--uploads-panel-w)] md:max-w-none',
+          dragging && 'select-none',
+        )}
+      >
+        {/* Resize handle — drag the right edge, arrow keys nudge it,
+            double-click resets it. Not shown below `md`, where the panel
+            is already the full width of the phone. */}
+        <div
+          {...handleProps}
+          aria-label="Resize uploads panel"
+          title="Drag to resize"
+          data-testid="uploads-panel-resize"
+          className={cn(
+            'absolute -right-1 top-0 z-10 h-full w-2 cursor-ew-resize touch-none max-md:hidden',
+            'after:absolute after:inset-y-0 after:left-1/2 after:w-px after:-translate-x-1/2 after:transition-colors',
+            'hover:after:bg-accent focus-visible:outline-none focus-visible:after:bg-accent',
+            dragging && 'after:bg-accent',
+          )}
+        />
         {/* Header */}
         <div className="flex items-center justify-between px-4 h-12 border-b border-border shrink-0">
           <h2 className="text-sm font-semibold text-text-primary">
@@ -465,7 +509,7 @@ export function UploadsPanel() {
         </div>
 
         {/* Content */}
-        <div ref={scrollRef} className="flex-1 overflow-y-auto">
+        <div ref={scrollRef} className="flex-1 overflow-y-auto overflow-x-hidden">
           {/* §213 — above the list and above the empty state, because this
               is the only section that needs the user to do something, and
               an unfinished 97 GiB upload is not a footnote. */}
