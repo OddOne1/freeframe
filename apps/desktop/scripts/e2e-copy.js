@@ -337,9 +337,6 @@ async function main() {
     // same layout e2e-resume-copy.js checks, not loose in the destination root.
     const landed = path.basename(source);
     let identical = true;
-    // An offload lands in a folder named after its source (CARD/…) inside
-    // each destination, not loose at the destination's root.
-    const landed = path.basename(source);
     for (const rel of Object.keys(sizes)) {
       const s = await hashFileOnDisk(path.join(source, rel));
       const a = await hashFileOnDisk(path.join(destA, landed, rel));
