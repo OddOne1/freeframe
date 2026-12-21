@@ -312,6 +312,92 @@ def hls_ladder_cmd(
     return ffmpeg_cmd
 
 
+#: Where the transparency rendition lives, relative to the ladder's own
+#: prefix. Inside the same prefix on purpose: the HLS proxy token that
+#: already covers `master.m3u8` covers this too, and purging a version's
+#: renditions (a prefix delete) takes it along without knowing it exists.
+ALPHA_HLS_SUBDIR = "alpha"
+
+#: What `technical_metadata["alpha_rendition"]` holds once the rendition is
+#: uploaded: the master playlist's path under the ladder prefix. Its
+#: presence is the API's only signal that a transparent preview exists --
+#: `alpha_channel` alone is not enough, because every file transcoded
+#: before this rendition existed has the flag but not the stream.
+ALPHA_MASTER_PATH = f"{ALPHA_HLS_SUBDIR}/master.m3u8"
+
+
+def alpha_ladder_cmd(
+    input_url: str,
+    qualities: list[str],
+    hls_dir: Path,
+    *,
+    has_audio: bool,
+) -> list[str]:
+    """The transparency ("stacked matte") HLS ladder for a source with alpha.
+
+    Browsers cannot play an alpha channel out of H.264 -- or out of HLS at
+    all, in any codec every browser shares -- so the alpha is carried as
+    PICTURE instead: each frame is the colour image on top and its alpha
+    as a greyscale image directly below it, one frame twice the height.
+    The web player draws that through WebGL, using the bottom half as the
+    top half's opacity, over whatever background the viewer picked.
+
+    Everything else matches the normal ladder on purpose (same rungs, CRF,
+    8-bit 4:2:0 for Safari, 2 s keyframes, same audio handling), so
+    switching between the two renditions is a change of picture only.
+
+    Differences, each forced by the stacking:
+
+      * the scale/pad happens in RGBA, before the split, so colour and
+        matte are scaled by the same filter and cannot drift a pixel;
+        padding is transparent (`black@0`), not opaque black;
+      * the level is 5.1, not 4.1: a 1080p rung stacked is 1920x2160,
+        which is past 4.1's frame-size limit. Any device that plays 4K
+        H.264 plays this.
+    """
+    n = len(qualities)
+    parts = [f"[v:0]format=rgba,split={n}" + "".join(f"[s{i}]" for i in range(n))]
+    for i, q in enumerate(qualities):
+        parts.append(
+            f"[s{i}]scale={QUALITY_MAP[q][0]}:force_original_aspect_ratio=decrease,"
+            f"pad=ceil(iw/2)*2:ceil(ih/2)*2:color=black@0,format=rgba,"
+            f"split=2[c{i}][a{i}]"
+        )
+        parts.append(f"[a{i}]alphaextract,format=yuv420p[m{i}]")
+        parts.append(f"[c{i}]format=yuv420p[k{i}]")
+        parts.append(f"[k{i}][m{i}]vstack=inputs=2[{q}]")
+    filter_complex = ";".join(parts)
+
+    cmd = ["ffmpeg", "-y", "-i", input_url, "-filter_complex", filter_complex]
+    for i, quality in enumerate(qualities):
+        _, crf = QUALITY_MAP[quality]
+        cmd += ["-map", f"[{quality}]"]
+        if has_audio:
+            cmd += ["-map", "a:0"]
+        cmd += [
+            f"-c:v:{i}", "libx264", "-crf", str(crf), "-preset", "fast",
+            f"-pix_fmt:v:{i}", "yuv420p",
+            f"-profile:v:{i}", "high",
+            f"-level:v:{i}", "5.1",
+            "-force_key_frames", "expr:gte(t,n_forced*2)",
+        ]
+    cmd += [
+        "-f", "hls",
+        "-hls_time", "2",
+        "-hls_playlist_type", "vod",
+        "-hls_flags", "independent_segments",
+        "-hls_segment_type", "mpegts",
+        "-master_pl_name", "master.m3u8",
+        "-var_stream_map", " ".join(
+            f"v:{i},a:{i}" if has_audio else f"v:{i}" for i in range(n)
+        ),
+        "-hls_segment_filename", str(hls_dir / "%v" / "seg_%03d.ts"),
+        str(hls_dir / "%v" / "playlist.m3u8"),
+        "-progress", "pipe:1", "-nostats",
+    ]
+    return cmd
+
+
 class FFmpegTranscoder(BaseTranscoder):
     def __init__(
         self,
@@ -593,6 +679,64 @@ class FFmpegTranscoder(BaseTranscoder):
         )
         return None
 
+    def _make_alpha_rendition(
+        self,
+        job: TranscodeJob,
+        qualities: list[str],
+        work_dir: Path,
+        *,
+        has_audio: bool,
+        total_duration: float,
+        heartbeat_callback: Optional[Callable[[int], None]] = None,
+    ) -> bool:
+        """Encode and upload the stacked-matte ladder. True once uploaded.
+
+        NEVER raises, for the same reason as _make_thumbnail: this runs
+        after the normal ladder is encoded and uploaded, and a source that
+        plays fine without transparency must not be marked `failed` and
+        re-encoded from scratch because the extra preview did not work.
+        On failure the asset simply plays as it always has, alpha dropped.
+        """
+        alpha_dir = work_dir / "hls_alpha"
+        try:
+            alpha_dir.mkdir()
+            # §221 — signed fresh: the ladder before this may have run for
+            # hours since the transcode's own input URL was signed.
+            input_url = self._get_presigned_url(
+                job.input_s3_key, stage="transparency ladder",
+            )
+            self._run_ffmpeg_with_progress(
+                alpha_ladder_cmd(input_url, qualities, alpha_dir, has_audio=has_audio),
+                total_duration,
+                # No percent: the bar already reads 99 from the main
+                # ladder, and walking it back to 0 would look like a
+                # restart. The heartbeat keeps the sweeper informed.
+                None,
+                timeout=14400,
+                heartbeat_callback=heartbeat_callback,
+            )
+            for f in alpha_dir.rglob("*"):
+                if f.is_file():
+                    relative = f.relative_to(alpha_dir)
+                    content_type, cache_control = self._get_content_type(f.name)
+                    self.s3.upload_file(
+                        str(f), self.bucket,
+                        f"{job.output_s3_prefix}/{ALPHA_HLS_SUBDIR}/{relative}",
+                        ExtraArgs={"ContentType": content_type, "CacheControl": cache_control},
+                        **({"Callback": heartbeat_callback} if heartbeat_callback else {}),
+                    )
+            return True
+        except Exception:
+            logger.warning(
+                "Transparency rendition failed for %s; the normal ladder is "
+                "complete and is NOT being discarded. This asset will play "
+                "without its alpha channel.",
+                job.output_s3_prefix, exc_info=True,
+            )
+            return False
+        finally:
+            shutil.rmtree(alpha_dir, ignore_errors=True)
+
     async def transcode(
         self,
         job: TranscodeJob,
@@ -759,6 +903,19 @@ class FFmpegTranscoder(BaseTranscoder):
                         **({"Callback": heartbeat_callback} if heartbeat_callback else {}),
                     )
                     uploaded_keys.append(s3_key)
+
+            # 4b. Transparency rendition, only for a source that has alpha.
+            # The normal ladder above is untouched for these files: it is
+            # still what the compare view, the frame preview on the scrub
+            # bar and every non-WebGL browser play.
+            if probed.get("alpha_channel"):
+                if self._make_alpha_rendition(
+                    job, qualities, work_dir,
+                    has_audio=has_audio,
+                    total_duration=total_duration,
+                    heartbeat_callback=heartbeat_callback,
+                ):
+                    probed["alpha_rendition"] = ALPHA_MASTER_PATH
 
             # 5. Generate and upload thumbnail (using streaming URL).
             #

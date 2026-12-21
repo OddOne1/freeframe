@@ -12,6 +12,12 @@ interface LutCanvasProps {
   height: number
   /** Video needs a per-frame loop; a still image only redraws on change. */
   animated?: boolean
+  /**
+   * The source is a stacked matte (colour on top, alpha below). `height` is
+   * then the height of the picture, half the source's. The canvas comes out
+   * with real transparency, so whatever is painted behind it shows through.
+   */
+  stackedAlpha?: boolean
   className?: string
   style?: React.CSSProperties
 }
@@ -31,6 +37,7 @@ export function LutCanvas({
   width,
   height,
   animated = false,
+  stackedAlpha = false,
   className,
   style,
 }: LutCanvasProps) {
@@ -64,7 +71,7 @@ export function LutCanvas({
     if (!renderer || !source || failed || width <= 0 || height <= 0) return
 
     if (!animated) {
-      renderer.render(source, width, height)
+      renderer.render(source, width, height, 1, stackedAlpha)
       return
     }
 
@@ -79,7 +86,7 @@ export function LutCanvas({
 
     const draw = () => {
       if (stop) return
-      renderer.render(source, width, height)
+      renderer.render(source, width, height, 1, stackedAlpha)
       if (hasVfc) {
         vfcId = (video as any).requestVideoFrameCallback(draw)
       } else {
@@ -93,7 +100,7 @@ export function LutCanvas({
       if (hasVfc && vfcId) (video as any).cancelVideoFrameCallback?.(vfcId)
       if (rafId) cancelAnimationFrame(rafId)
     }
-  }, [source, cube, width, height, animated, failed])
+  }, [source, cube, width, height, animated, stackedAlpha, failed])
 
   if (failed) return null
 

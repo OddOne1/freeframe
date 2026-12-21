@@ -90,12 +90,28 @@ uniform float u_amount;
 uniform bool u_hasLut;
 uniform vec3 u_domainMin;
 uniform vec3 u_domainMax;
+// Stacked matte: the source frame is colour on top, its alpha as grey
+// below, each half the frame's height (the transcoder's transparency
+// rendition). u_halfTexel is half of one source row, in texture space.
+uniform bool u_stacked;
+uniform float u_halfTexel;
 
 in vec2 v_uv;
 out vec4 fragColor;
 
 void main() {
-  vec4 src = texture(u_source, v_uv);
+  vec4 src;
+  if (u_stacked) {
+    // Clamped half a row short of the seam on both sides: with LINEAR
+    // filtering, a sample ON the seam averages the last colour row with the
+    // first matte row, which draws a grey line along the frame's bottom edge
+    // and a wrong-alpha line along its top.
+    vec3 rgb = texture(u_source, vec2(v_uv.x, min(v_uv.y * 0.5, 0.5 - u_halfTexel))).rgb;
+    float a = texture(u_source, vec2(v_uv.x, max(0.5 + v_uv.y * 0.5, 0.5 + u_halfTexel))).r;
+    src = vec4(rgb, a);
+  } else {
+    src = texture(u_source, v_uv);
+  }
   if (!u_hasLut) {
     fragColor = src;
     return;
@@ -227,6 +243,7 @@ export class LutRenderer {
 
     for (const name of [
       'u_source', 'u_lut', 'u_lutSize', 'u_amount', 'u_hasLut', 'u_domainMin', 'u_domainMax',
+      'u_stacked', 'u_halfTexel',
     ]) {
       this.uniforms[name] = gl.getUniformLocation(program, name)
     }
@@ -325,8 +342,17 @@ export class LutRenderer {
   /**
    * Draw one frame. `amount` blends between source (0) and graded (1) —
    * useful for a before/after slider, and cheap to leave in.
+   *
+   * `stackedAlpha`: the source is a stacked matte (colour over alpha), and
+   * `height` is the height of ONE half — the picture actually shown.
    */
-  render(source: LutSource, width: number, height: number, amount = 1): void {
+  render(
+    source: LutSource,
+    width: number,
+    height: number,
+    amount = 1,
+    stackedAlpha = false,
+  ): void {
     if (this.disposed) return
     const gl = this.gl
 
@@ -348,6 +374,9 @@ export class LutRenderer {
     gl.uniform1i(this.uniforms.u_source!, 0)
     gl.uniform1f(this.uniforms.u_amount!, amount)
     gl.uniform1i(this.uniforms.u_hasLut!, this.lutTex ? 1 : 0)
+    gl.uniform1i(this.uniforms.u_stacked!, stackedAlpha ? 1 : 0)
+    // The full stacked frame is twice the drawn height.
+    gl.uniform1f(this.uniforms.u_halfTexel!, stackedAlpha ? 0.5 / (height * 2) : 0)
 
     // u_lut is bound on every draw, LUT or not — the placeholder keeps unit
     // 1 valid so the sampler3D never collides with u_source on unit 0.

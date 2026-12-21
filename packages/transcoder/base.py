@@ -36,6 +36,10 @@ class VideoMetadata:
     fps: float
 
 
+#: ffmpeg pixel formats that carry an alpha plane.
+ALPHA_PIX_FMT_RE = re.compile(r"yuva|rgba|bgra|argb|abgr|gbrap|^ya\d")
+
+
 def has_audio_stream(probe_data: dict) -> bool:
     """Does this ffprobe payload describe an input with an audio stream?
 
@@ -128,7 +132,11 @@ def parse_ffprobe_metadata(probe_data: dict) -> dict:
                 pass
 
         pix_fmt = (video_stream.get("pix_fmt") or "").lower()
-        result["alpha_channel"] = any(tag in pix_fmt for tag in ("yuva", "rgba", "bgra", "argb", "abgr"))
+        # `gbrap*` is planar RGB+alpha (EXR, FFV1 and other VFX formats
+        # decode to it) and `ya8`/`ya16*` is greyscale+alpha (a common PNG
+        # form); both carry alpha and were reported as "No". The `^ya`
+        # anchor keeps it from matching inside an unrelated name.
+        result["alpha_channel"] = bool(ALPHA_PIX_FMT_RE.search(pix_fmt))
         depth_match = re.search(r"(10|12|16)(?:le|be)?$", pix_fmt)
         result["visual_bit_depth"] = int(depth_match.group(1)) if depth_match else 8
 

@@ -33,10 +33,13 @@ import { Loader2 } from 'lucide-react'
 export function SharePlayer({
   assetId,
   streamUrl,
+  alphaStreamUrl = null,
   token,
 }: {
   assetId: string
   streamUrl: string
+  /** Transparency rendition for a video with alpha; see VideoPlayer. */
+  alphaStreamUrl?: string | null
   token: string
 }) {
   const [mods, setMods] = React.useState<{
@@ -79,7 +82,12 @@ export function SharePlayer({
             folder-share path already does by omitting it.
           - `comments` / `overlay`: this page has its own GuestCommentList,
             and the player's marker overlay is a review-flow feature. */}
-      <VideoPlayer assetId={assetId} initialStreamUrl={streamUrl} className="flex-1" />
+      <VideoPlayer
+        assetId={assetId}
+        initialStreamUrl={streamUrl}
+        initialAlphaStreamUrl={alphaStreamUrl}
+        className="flex-1"
+      />
     </ReviewProvider>
   )
 }

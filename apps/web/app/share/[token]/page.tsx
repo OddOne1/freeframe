@@ -386,10 +386,12 @@ interface ShareMediaViewerProps {
   asset: Asset & { thumbnail_url?: string; stream_url?: string }
   token: string
   streamUrl: string | null
+  /** The transparency rendition, for a video with an alpha channel. */
+  alphaStreamUrl?: string | null
   streamLoading: boolean
 }
 
-function ShareMediaViewer({ asset, token, streamUrl, streamLoading }: ShareMediaViewerProps) {
+function ShareMediaViewer({ asset, token, streamUrl, alphaStreamUrl, streamLoading }: ShareMediaViewerProps) {
   return (
     <div className="flex-1 flex items-center justify-center bg-black min-h-0 overflow-hidden">
       {asset.asset_type === 'video' && (
@@ -402,7 +404,12 @@ function ShareMediaViewer({ asset, token, streamUrl, streamLoading }: ShareMedia
               <Loader2 className="h-8 w-8 animate-spin text-zinc-500" />
             </div>
           ) : streamUrl ? (
-            <SharePlayer assetId={asset.id} streamUrl={streamUrl} token={token} />
+            <SharePlayer
+              assetId={asset.id}
+              streamUrl={streamUrl}
+              alphaStreamUrl={alphaStreamUrl ?? null}
+              token={token}
+            />
           ) : (
             <div className="flex flex-col items-center gap-2">
               <Video className="h-10 w-10 text-zinc-700" />
@@ -640,6 +647,9 @@ function ShareViewer({
    * or hands it to something that does.
    */
   const [streamUrl, setStreamUrl] = React.useState<string | null>(asset.stream_url ?? null)
+  const [alphaStreamUrl, setAlphaStreamUrl] = React.useState<string | null>(
+    (asset as { alpha_stream_url?: string | null }).alpha_stream_url ?? null,
+  )
   const [streamLoading, setStreamLoading] = React.useState(false)
   const [commentKey, setCommentKey] = React.useState(0)
   const [sidebarOpen, setSidebarOpen] = React.useState(true)
@@ -655,6 +665,7 @@ function ShareViewer({
   React.useEffect(() => {
     if (asset.stream_url) {
       setStreamUrl(asset.stream_url)
+      setAlphaStreamUrl((asset as { alpha_stream_url?: string | null }).alpha_stream_url ?? null)
       return
     }
     if (asset.asset_type !== 'video' && asset.asset_type !== 'audio') return
@@ -664,6 +675,7 @@ function ShareViewer({
       .then((data) => {
         if (data?.stream_url) setStreamUrl(data.stream_url)
         else if (data?.url) setStreamUrl(data.url)
+        setAlphaStreamUrl(data?.alpha_url ?? null)
       })
       .catch(() => null)
       .finally(() => setStreamLoading(false))
@@ -694,6 +706,7 @@ function ShareViewer({
           asset={asset}
           token={token}
           streamUrl={streamUrl}
+          alphaStreamUrl={alphaStreamUrl}
           streamLoading={streamLoading}
         />
 

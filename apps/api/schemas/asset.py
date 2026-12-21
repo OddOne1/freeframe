@@ -123,6 +123,10 @@ class StreamUrlResponse(BaseModel):
     url: str
     asset_type: AssetType
     expires_in: int = 3600
+    # The transparency rendition of a video with an alpha channel (colour
+    # over matte, one frame); None for everything else. See
+    # hls_proxy.alpha_stream_url_for.
+    alpha_url: Optional[str] = None
 
 class TranscriptSegment(BaseModel):
     id: int
