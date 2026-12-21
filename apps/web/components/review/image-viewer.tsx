@@ -22,6 +22,9 @@ import { Button } from '@/components/ui/button'
 import { useReviewStore } from '@/stores/review-store'
 import { useReview } from '@/components/review/review-provider'
 import { LutCanvas } from '@/components/review/lut-canvas'
+import { AlphaBackgroundMenu } from '@/components/review/alpha-background-menu'
+import { alphaBackgroundStyle } from '@/lib/alpha/background'
+import { useAlphaBackgroundStore } from '@/stores/alpha-background-store'
 import type { ParsedCube } from '@/lib/lut/cube-parser'
 import type { Asset, AssetVersion, MediaFile } from '@/types'
 
@@ -86,9 +89,12 @@ interface SingleImageProps {
   /** Non-null once a LUT is picked; the <img> is then hidden behind a
    *  canvas of the same size that draws it through the shader. */
   cube?: ParsedCube | null
+  /** Painted behind the picture's own box, for an image with alpha. The
+   *  WebP preview keeps the alpha, so this is all transparency needs. */
+  backdropStyle?: React.CSSProperties
 }
 
-function SingleImage({ url, alt, containerRef, onImageLoad, annotationOverlay, isDrawingMode, cube }: SingleImageProps & { annotationOverlay?: React.ReactNode; isDrawingMode?: boolean }) {
+function SingleImage({ url, alt, containerRef, onImageLoad, annotationOverlay, isDrawingMode, cube, backdropStyle }: SingleImageProps & { annotationOverlay?: React.ReactNode; isDrawingMode?: boolean }) {
   const imgRef = React.useRef<HTMLImageElement>(null)
   // Held in state rather than read off the ref so the canvas re-renders
   // once the image has actually decoded.
@@ -127,6 +133,7 @@ function SingleImage({ url, alt, containerRef, onImageLoad, annotationOverlay, i
           'max-w-full max-h-full object-contain select-none',
           graded && 'invisible',
         )}
+        style={graded ? undefined : backdropStyle}
         draggable={false}
       />
       {graded && natural && (
@@ -136,6 +143,7 @@ function SingleImage({ url, alt, containerRef, onImageLoad, annotationOverlay, i
           width={natural.w}
           height={natural.h}
           className="absolute inset-0 m-auto max-w-full max-h-full object-contain select-none pointer-events-none"
+          style={backdropStyle}
         />
       )}
       {/* Annotation overlay — positioned on top of the image, moves with zoom/pan */}
@@ -182,6 +190,7 @@ interface ImageViewerProps {
 
 export function ImageViewer({ asset, version, className, annotationCanvas, cube, lutPicker }: ImageViewerProps) {
   const { isDrawingMode, setFocusedCommentId, setActiveAnnotation } = useReviewStore()
+  const { background: alphaBackground, customColor: alphaCustomColor } = useAlphaBackgroundStore()
 
   const handleImageClick = () => {
     if (!isDrawingMode) {
@@ -298,6 +307,16 @@ export function ImageViewer({ asset, version, className, annotationCanvas, cube,
     return imageUrls['single']
   }, [isCarousel, mediaFiles, carouselIndex, imageUrls])
 
+  // Read from the file actually on screen: in a carousel some images can
+  // have alpha and others not, and only those get a background control.
+  const hasAlpha = React.useMemo(() => {
+    const file = isCarousel ? mediaFiles[carouselIndex] : mediaFiles[0]
+    return Boolean(file?.technical_metadata?.alpha_channel)
+  }, [isCarousel, mediaFiles, carouselIndex])
+  const backdropStyle = hasAlpha
+    ? alphaBackgroundStyle(alphaBackground, alphaCustomColor)
+    : undefined
+
   const handlePrev = () => setCarouselIndex((i) => Math.max(0, i - 1))
   const handleNext = () => setCarouselIndex((i) => Math.min(totalImages - 1, i + 1))
 
@@ -353,6 +372,7 @@ export function ImageViewer({ asset, version, className, annotationCanvas, cube,
                   annotationOverlay={annotationCanvas}
                   isDrawingMode={isDrawingMode}
                   cube={cube}
+                  backdropStyle={backdropStyle}
                 />
               </TransformComponent>
 
@@ -367,8 +387,11 @@ export function ImageViewer({ asset, version, className, annotationCanvas, cube,
             two different corners depending on the media type.
             `right-14` rather than `right-4`: the zoom stack owns the corner
             itself, so this sits immediately left of it in the same row. */}
-        {lutPicker && (
-          <div className="absolute bottom-4 right-14 z-10">{lutPicker}</div>
+        {(lutPicker || hasAlpha) && (
+          <div className="absolute bottom-4 right-14 z-10 flex items-end gap-2">
+            {hasAlpha && <AlphaBackgroundMenu />}
+            {lutPicker}
+          </div>
         )}
       </div>
 

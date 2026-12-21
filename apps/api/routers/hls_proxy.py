@@ -69,6 +69,30 @@ def proxy_url_for(s3_key: str, expires_hours: int = 24, download_filename: str |
     return url
 
 
+def alpha_stream_url_for(media_file) -> str | None:
+    """The transparency ("stacked matte") HLS stream for a video, or None.
+
+    Set only when the transcoder actually uploaded that rendition: it
+    records the master playlist's path under the ladder prefix as
+    `technical_metadata["alpha_rendition"]`. A file with an alpha channel
+    that was transcoded before the rendition existed has `alpha_channel`
+    but no `alpha_rendition`, and gets None -- there is nothing to play.
+
+    Uses the same prefix-scoped token as the normal ladder, so it grants
+    nothing the main stream URL does not already grant.
+    """
+    if media_file is None or not media_file.s3_key_processed:
+        return None
+    path = (media_file.technical_metadata or {}).get("alpha_rendition")
+    if not isinstance(path, str) or not path.endswith(".m3u8"):
+        return None
+    normalised = posixpath.normpath(path)
+    if normalised.startswith(("..", "/")):
+        return None
+    token = create_hls_token(media_file.s3_key_processed)
+    return f"/stream/hls/{normalised}?token={token}"
+
+
 def _rewrite_manifest(content: str, s3_prefix: str, manifest_path: str, token: str) -> str:
     """Rewrite URLs in an m3u8 manifest.
 

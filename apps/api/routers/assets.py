@@ -30,7 +30,7 @@ from ..models.site_settings import SiteSettings
 from .folders import RESTORE_DENIED
 from ..services.s3_service import build_download_filename, get_s3_client
 from ..config import settings
-from .hls_proxy import create_hls_token, proxy_url_for
+from .hls_proxy import alpha_stream_url_for, create_hls_token, proxy_url_for
 from ..services.owned_keys import issued_avatar_url
 from ..schemas.upload import InitiateUploadRequest, InitiateUploadResponse, ALLOWED_MIME_TYPES, mime_to_asset_type
 from ..services.upload_policy import plan_parts, UploadTooLarge
@@ -592,6 +592,7 @@ def get_stream_url(
     if not media_file:
         raise HTTPException(status_code=404, detail="Media file not found")
 
+    alpha_url = None
     if asset.asset_type == AssetType.video and media_file.s3_key_processed:
         if download:
             # For video downloads, use the raw file (original upload) so user gets a single file
@@ -614,6 +615,7 @@ def get_stream_url(
             # reachable. (#51)
             token = create_hls_token(media_file.s3_key_processed)
             url = f"/stream/hls/master.m3u8?token={token}"
+            alpha_url = alpha_stream_url_for(media_file)
     else:
         if download:
             # §141 — mirror the video branch: a download is the ORIGINAL file.
@@ -637,7 +639,7 @@ def get_stream_url(
             s3_key = media_file.s3_key_processed or media_file.s3_key_raw
             url = proxy_url_for(s3_key)
 
-    return StreamUrlResponse(url=url, asset_type=asset.asset_type)
+    return StreamUrlResponse(url=url, asset_type=asset.asset_type, alpha_url=alpha_url)
 
 # ── Batch (zip) downloads for the authenticated app (§143) ───────────────────
 

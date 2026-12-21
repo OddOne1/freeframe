@@ -27,6 +27,10 @@ import { useVideoPlayer } from "@/hooks/use-video-player";
 import { useReview } from "./review-provider";
 import { ProgressBar } from "./progress-bar";
 import { LutCanvas } from "./lut-canvas";
+import { AlphaBackgroundMenu } from "./alpha-background-menu";
+import { isWebGL2Available } from "@/lib/lut/webgl-lut";
+import { alphaBackgroundStyle } from "@/lib/alpha/background";
+import { useAlphaBackgroundStore } from "@/stores/alpha-background-store";
 import { PlayerSettingsSheet } from "./player-settings-sheet";
 import { useOptionalToast } from "@/components/shared/toast";
 import type { ParsedCube } from "@/lib/lut/cube-parser";
@@ -36,6 +40,9 @@ import type { Comment } from "@/types";
 
 interface StreamUrlResponse {
   url: string;
+  /** The transparency rendition (colour over matte), for a video with an
+   *  alpha channel. Absent or null for everything else. */
+  alpha_url?: string | null;
 }
 
 interface VideoPlayerProps {
@@ -45,6 +52,8 @@ interface VideoPlayerProps {
   className?: string;
   /** Pre-fetched stream URL (for share mode — skips authenticated API call) */
   initialStreamUrl?: string | null;
+  /** Pre-fetched transparency rendition, alongside `initialStreamUrl`. */
+  initialAlphaStreamUrl?: string | null;
   /**
    * Absolute URL to captions.vtt, or null when transcription hasn't
    * finished (or failed). The CC button is hidden entirely while null —
@@ -107,9 +116,13 @@ interface VideoPlayerProps {
 export function VideoFrameConstraint({
   videoRef,
   children,
+  stackedAlpha = false,
 }: {
   videoRef: React.RefObject<HTMLVideoElement>;
   children: React.ReactNode;
+  /** The <video> is playing a stacked matte (colour over alpha), so the
+   *  picture is the TOP HALF of its frame: half its intrinsic height. */
+  stackedAlpha?: boolean;
 }) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [style, setStyle] = useState<React.CSSProperties>({});
@@ -125,7 +138,7 @@ export function VideoFrameConstraint({
       const cw = container.clientWidth;
       const ch = container.clientHeight;
       const vw = video.videoWidth;
-      const vh = video.videoHeight;
+      const vh = stackedAlpha ? video.videoHeight / 2 : video.videoHeight;
 
       if (!vw || !vh) {
         // Video metadata not loaded yet — fill container
@@ -173,7 +186,7 @@ export function VideoFrameConstraint({
       video.removeEventListener("resize", calc);
       ro.disconnect();
     };
-  }, [videoRef]);
+  }, [videoRef, stackedAlpha]);
 
   return (
     <div ref={wrapperRef} style={style} className="overflow-hidden">
@@ -206,6 +219,7 @@ export function VideoPlayer({
   overlay,
   className,
   initialStreamUrl,
+  initialAlphaStreamUrl,
   captionsUrl,
   captionsLanguage,
   cube,
@@ -216,6 +230,16 @@ export function VideoPlayer({
 }: VideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [streamUrl, setStreamUrl] = useState<string | null>(null);
+  const [alphaUrl, setAlphaUrl] = useState<string | null>(null);
+  // null until checked on the client. Playback waits for the answer so a
+  // transparent video does not start on the flat ladder and then reload
+  // onto the matte one a frame later.
+  const [webgl2, setWebgl2] = useState<boolean | null>(null);
+  useEffect(() => {
+    setWebgl2(isWebGL2Available());
+  }, []);
+  const { background: alphaBackground, customColor: alphaCustomColor } =
+    useAlphaBackgroundStore();
   const [loop, setLoop] = useState(false);
   const [captionsOn, setCaptionsOn] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
@@ -277,9 +301,11 @@ export function VideoPlayer({
   useEffect(() => {
     let ignore = false;
     setStreamUrl(null);
+    setAlphaUrl(null);
     setStreamError(null);
     if (initialStreamUrl) {
       setStreamUrl(resolveStreamUrl(initialStreamUrl));
+      setAlphaUrl(initialAlphaStreamUrl ? resolveStreamUrl(initialAlphaStreamUrl) : null);
       return;
     }
     // Wait for the provider to resolve a version rather than firing a
@@ -296,6 +322,7 @@ export function VideoPlayer({
       .then((data) => {
         if (ignore) return;
         setStreamUrl(resolveStreamUrl(data.url));
+        setAlphaUrl(data.alpha_url ? resolveStreamUrl(data.alpha_url) : null);
       })
       .catch((err) => {
         if (ignore) return;
@@ -311,9 +338,22 @@ export function VideoPlayer({
     return () => {
       ignore = true;
     };
-  }, [assetId, initialStreamUrl, versionId, reviewLoading]);
+  }, [assetId, initialStreamUrl, initialAlphaStreamUrl, versionId, reviewLoading]);
 
-  const player = useVideoPlayer(streamUrl);
+  /**
+   * Transparency. A video with an alpha channel has a second ladder whose
+   * frames are its colour on top and its alpha below; played through the
+   * same WebGL canvas the LUT preview uses, that becomes real transparency
+   * over the background the viewer picks. Without WebGL2 the canvas cannot
+   * exist, so the normal ladder plays exactly as it always has.
+   *
+   * `streamUrl` stays the normal ladder either way: it is what the scrub
+   * bar's frame preview decodes, and a stacked frame there would show two
+   * pictures.
+   */
+  const transparent = Boolean(webgl2 && alphaUrl);
+  const playbackUrl = webgl2 === null ? null : transparent ? alphaUrl : streamUrl;
+  const player = useVideoPlayer(playbackUrl);
 
   const {
     videoRef,
@@ -419,6 +459,11 @@ export function VideoPlayer({
    * actually selected (`cube`), and only on the path where it is true.
    */
   const toast = useOptionalToast();
+  // iPhone fullscreen hands the raw <video> to iOS's own player, which for
+  // a transparent video is the stacked matte itself: the picture with its
+  // alpha drawn underneath as a second, grey picture. Not offered there.
+  const showFullscreen =
+    fullscreenMode !== "none" && !(transparent && fullscreenMode === "video-native");
   const handleFullscreen = useCallback(() => {
     if (!containerRef.current) return;
     const used = toggleFullscreen(containerRef.current);
@@ -436,7 +481,11 @@ export function VideoPlayer({
     if (!video) return;
     const update = () => {
       if (video.videoWidth && video.videoHeight) {
-        setVideoDims({ w: video.videoWidth, h: video.videoHeight });
+        setVideoDims({
+          w: video.videoWidth,
+          // A stacked matte's picture is the top half of the frame.
+          h: transparent ? Math.round(video.videoHeight / 2) : video.videoHeight,
+        });
       }
     };
     update();
@@ -446,7 +495,7 @@ export function VideoPlayer({
       video.removeEventListener("loadedmetadata", update);
       video.removeEventListener("resize", update);
     };
-  }, [videoRef, streamUrl]);
+  }, [videoRef, playbackUrl, transparent]);
 
   // Drive the TextTrack's mode directly. React renders <track> but does not
   // control its `mode`, and the browser defaults a non-`default` track to
@@ -606,7 +655,7 @@ export function VideoPlayer({
             // Invisible, not unmounted: it remains the decode/audio source
             // and hls.js stays attached. `invisible` also preserves the
             // layout box VideoFrameConstraint measures.
-            cube ? "invisible" : "",
+            cube || transparent ? "invisible" : "",
           )}
           playsInline
           preload="metadata"
@@ -639,14 +688,28 @@ export function VideoPlayer({
           )}
         </video>
 
-        {/* Graded preview, drawn over the exact box the <video> occupies */}
-        {cube && videoDims && (
+        {/* What shows through a transparent video: painted over the
+            picture's own box only, so the letterbox bars stay black. */}
+        {transparent && (
+          <VideoFrameConstraint videoRef={videoRef} stackedAlpha>
+            <div
+              data-testid="alpha-backdrop"
+              className="absolute inset-0 pointer-events-none"
+              style={alphaBackgroundStyle(alphaBackground, alphaCustomColor)}
+            />
+          </VideoFrameConstraint>
+        )}
+
+        {/* Graded and/or transparent preview, drawn over the exact box the
+            <video> occupies */}
+        {(cube || transparent) && videoDims && (
           <LutCanvas
             source={videoRef.current}
-            cube={cube}
+            cube={cube ?? null}
             width={videoDims.w}
             height={videoDims.h}
             animated
+            stackedAlpha={transparent}
             className="absolute inset-0 w-full h-full object-contain pointer-events-none"
           />
         )}
@@ -669,7 +732,7 @@ export function VideoPlayer({
 
         {/* Overlay slot (annotation canvas / overlay) — constrained to video frame */}
         {overlay && (
-          <VideoFrameConstraint videoRef={videoRef}>
+          <VideoFrameConstraint videoRef={videoRef} stackedAlpha={transparent}>
             {overlay}
           </VideoFrameConstraint>
         )}
@@ -721,6 +784,7 @@ export function VideoPlayer({
           {timecodeControl}
 
           <div className="flex items-center shrink-0">
+            {transparent && <AlphaBackgroundMenu />}
             {/* 36x44, not 44x44: secondary controls on the 36px floor
                 (item 3g). They sit side by side, so the width is where the
                 room comes from and neither one's hit area reaches the
@@ -738,7 +802,7 @@ export function VideoPlayer({
             {/* §228c item 5 — not drawn at all where there is no API to
                 call. A button that cannot work is worse than a missing
                 one: the owner pressed this one and nothing happened. */}
-            {fullscreenMode !== "none" && (
+            {showFullscreen && (
               <button
                 onClick={handleFullscreen}
                 data-testid="player-fullscreen"
@@ -814,6 +878,8 @@ export function VideoPlayer({
 
         {/* Right: LUT, Captions, Quality, Fullscreen */}
         <div className="flex items-center gap-2">
+          {/* Only for a video that actually has transparency to show. */}
+          {transparent && <AlphaBackgroundMenu />}
           {lutPicker}
           {/* Captions toggle — hidden entirely until a transcript exists */}
           {captionsUrl && (
@@ -868,7 +934,7 @@ export function VideoPlayer({
 
           {/* Fullscreen. §228c item 5 — same rule as the compact row: no
               API, no button. */}
-          {fullscreenMode !== "none" && (
+          {showFullscreen && (
             <button
               onClick={handleFullscreen}
               data-testid="player-fullscreen-wide"

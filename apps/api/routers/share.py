@@ -72,7 +72,7 @@ from ..services.search import LIKE_ESCAPE, like_contains
 from ..services import s3_service
 from ..services.s3_service import build_download_filename
 from ..services.crypto_service import encrypt_password, decrypt_password
-from .hls_proxy import create_hls_token, proxy_url_for
+from .hls_proxy import alpha_stream_url_for, create_hls_token, proxy_url_for
 from ..services.owned_keys import is_owned_project_logo_key
 from ..models.project import Project, ProjectRole
 from ..tasks.email_tasks import send_share_email
@@ -442,12 +442,14 @@ def validate_share_link_endpoint(
             thumbnail_url = proxy_url_for(media_file.s3_key_thumbnail)
         # Get stream URL
         stream_url = None
+        alpha_stream_url = None
         if media_file:
             if media_file.s3_key_processed:
                 if asset.asset_type == AssetType.video:
                     # Route through /stream/hls so S3 can stay private (#51)
                     hls_token = create_hls_token(media_file.s3_key_processed)
                     stream_url = f"/stream/hls/master.m3u8?token={hls_token}"
+                    alpha_stream_url = alpha_stream_url_for(media_file)
                 else:
                     stream_url = proxy_url_for(media_file.s3_key_processed)
             elif media_file.s3_key_raw:
@@ -460,6 +462,7 @@ def validate_share_link_endpoint(
             "description": asset.description,
             "thumbnail_url": thumbnail_url,
             "stream_url": stream_url,
+            "alpha_stream_url": alpha_stream_url,
             "applied_lut_id": str(asset.applied_lut_id) if asset.applied_lut_id else None,
             "download_variants": _available_variants(link, asset),
         }
@@ -1798,6 +1801,7 @@ def get_share_stream_url(
     if not media_file:
         raise HTTPException(status_code=404, detail="No ready media file found")
 
+    alpha_url = None
     if asset.asset_type == AssetType.video and media_file.s3_key_processed:
         if download:
             s3_key = media_file.s3_key_raw or media_file.s3_key_processed
@@ -1816,6 +1820,7 @@ def get_share_stream_url(
             # Route through /stream/hls so S3 can stay private (#51)
             hls_token = create_hls_token(media_file.s3_key_processed)
             url = f"/stream/hls/master.m3u8?token={hls_token}"
+            alpha_url = alpha_stream_url_for(media_file)
     else:
         if download:
             # §141 — a download hands back the ORIGINAL, exactly as the video
@@ -1859,6 +1864,7 @@ def get_share_stream_url(
 
     return {
         "url": url,
+        "alpha_url": alpha_url,
         "asset_type": asset.asset_type.value,
         "name": asset.name,
         "version_id": str(media_file.version_id) if media_file.version_id else None,

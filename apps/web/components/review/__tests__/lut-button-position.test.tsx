@@ -19,7 +19,7 @@ const imageViewer = readFileSync(join(__dirname, '..', 'image-viewer.tsx'), 'utf
 
 /** The wrapper the image viewer positions lutPicker with. */
 function lutWrapperClasses(): string {
-  const at = imageViewer.indexOf('{lutPicker && (')
+  const at = imageViewer.indexOf('{(lutPicker || hasAlpha) && (')
   const chunk = imageViewer.slice(at, at + 200)
   return /className="([^"]+)"/.exec(chunk)?.[1] ?? ''
 }
