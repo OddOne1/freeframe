@@ -52,24 +52,6 @@
     "electron": "^31.0.0",
     "electron-builder": "^24.13.3"
   },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "electron",
-      "electron-builder",
-      "app-builder-bin"
-    ],
-    "supportedArchitectures": {
-      "os": [
-        "current",
-        "darwin"
-      ],
-      "cpu": [
-        "current",
-        "arm64",
-        "x64"
-      ]
-    }
-  },
   "dependencies": {
     "lucide": "0.511.0",
     "node-datachannel": "0.33.7",
