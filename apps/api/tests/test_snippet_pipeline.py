@@ -1322,3 +1322,101 @@ def test_ordinary_files_are_not_socialsnippets(Session, two_track_source, stub):
     assert (row["snippet_status"], row["segment_count"]) == ("not_processed", 0)
     assert not snippet_admin._has_transcript(db, w.media_file_id)
     db.close()
+
+
+def _rename_voice(w, voice, name):
+    from apps.api.models.asset import MediaFile
+    from apps.api.models.snippet import SnippetSpeaker
+    from apps.api.services.snippet_admin import name_voice
+    db = w.Session()
+    person = SnippetSpeaker(id=uuid.uuid4(), project_id=w.project_id, name=name)
+    db.add(person)
+    db.flush()
+    name_voice(db, db.get(MediaFile, w.media_file_id), voice, person)
+    person_id = person.id
+    db.commit()
+    db.close()
+    return person_id
+
+
+def test_a_re_run_that_hears_nothing_keeps_the_transcript(Session, two_track_source, stub):
+    w = _build_world(Session, two_track_source)
+    assert run(w) is None
+    before, json_before = spoken(w), w.s3.json("/transcript.json")
+
+    reset_jobs(w)
+    stub.script[0] = stub.script[1] = lambda: []
+    assert run(w) is None
+    assert spoken(w) == before and w.s3.json("/transcript.json") == json_before
+    assert media(w).status == "ready"
+    assert "kept" in jobs(w)["store"][2]
+
+
+@pytest.mark.parametrize("error", [ValueError("broken"), ConnectionError("away")],
+                         ids=["permanent", "transient"])
+def test_a_failed_re_run_leaves_the_file_ready(Session, two_track_source, stub, error):
+    w = _build_world(Session, two_track_source)
+    assert run(w) is None
+    before = spoken(w)
+
+    def boom():
+        raise error
+
+    reset_jobs(w)
+    stub.script[0] = boom
+    assert run(w) is not None
+    assert media(w).status == "ready" and spoken(w) == before
+
+
+def test_a_name_does_not_move_to_a_voice_that_barely_overlaps_it(
+        Session, two_track_source, stub, voices):
+    two_people_on_track_0(stub, voices)
+    w = _build_world(Session, two_track_source, speakers=False)
+    assert run(w) is None
+    _rename_voice(w, 1, "Clara")          # "Sehr gut." 1.0 - 1.9 s
+
+    reset_jobs(w)
+    # One voice now talks from 0.1 to 3.0 s, so Clara covers under half of it.
+    stub.script[0] = lambda: [_seg(0.1, 3.0, (0.1, 0.4, " Wie"), (1.0, 1.4, " Sehr"),
+                                   (2.6, 3.0, " lange."))]
+    voices.turns[0] = [(0, 4, "x")]
+    assert run(w) is None
+    assert [s for t, _v, s, _x in spoken(w) if t == 0] == [None]
+
+
+@pytest.mark.parametrize("off", [True, False], ids=["switched off", "failing"])
+def test_names_stay_when_a_re_run_cannot_tell_voices(
+        Session, two_track_source, stub, voices, off):
+    two_people_on_track_0(stub, voices)
+    w = _build_world(Session, two_track_source, speakers=False)
+    assert run(w) is None
+    clara = _rename_voice(w, 1, "Clara")
+    before = spoken(w)
+
+    reset_jobs(w)
+    two_people_on_track_0(stub, voices)
+    # Without recognition nothing cuts the segment in two; give Whisper the cut.
+    stub.script[0] = lambda: [_seg(0.1, 0.8, (0.1, 0.8, " Wie gehts?")),
+                              _seg(1.0, 1.9, (1.0, 1.9, " Sehr gut."))]
+    if off:
+        voices.reason = "switched off"
+    else:
+        voices.error = RuntimeError("model exploded")
+    assert run(w) is None
+    assert [(t, v, s) for t, v, s, _x in spoken(w)] == [(t, v, s) for t, v, s, _x in before]
+    assert clara in [s for _t, _v, s, _x in spoken(w)]
+
+
+def test_recognition_that_keeps_killing_the_worker_is_skipped(
+        Session, two_track_source, stub, voices):
+    from apps.api.models.snippet import SnippetJob, SnippetJobStatus
+    two_people_on_track_0(stub, voices)
+    w = _build_world(Session, two_track_source, speakers=False)
+    db = w.Session()
+    db.add(SnippetJob(media_file_id=w.media_file_id, stage="speakers",
+                      status=SnippetJobStatus.running, attempts=2))
+    db.commit()
+    db.close()
+    assert run(w) is None
+    assert voices.runs == [] and jobs(w)["speakers"][0] == "failed"
+    assert media(w).status == "ready" and len(spoken(w)) == 2

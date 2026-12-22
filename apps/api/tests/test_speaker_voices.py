@@ -186,3 +186,9 @@ def test_a_dubbed_file_uses_one_language_and_microphones_all_count():
     assert select_general_tracks(dubbed, [])[0] == [0]
     assert select_general_tracks(dubbed, [1])[0] == [1], "a person's choice wins"
     assert select_general_tracks([stream(0, 1, "deu"), stream(1, 1, "und")], [])[0] == [0, 1]
+
+
+def test_a_stereo_track_beside_a_mono_one_is_read_on_an_ordinary_file():
+    for channels in (2, 6):
+        streams = [stream(0, channels), stream(1, 1)]
+        assert select_general_tracks(streams, [])[0] == [0, 1]

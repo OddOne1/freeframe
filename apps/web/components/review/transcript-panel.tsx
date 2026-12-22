@@ -131,7 +131,10 @@ export function TranscriptPanel({
   // §127 — off, and nothing to show. Previously this fell into the
   // "Transcribing…" branch below via not_started, which claimed work was
   // happening when none was and none would be.
-  if (!enabled && status !== 'ready') {
+  // A transcript being made again, or whose re-run failed, is still shown.
+  const hasText = (transcript?.segments?.length ?? 0) > 0
+
+  if (!enabled && status !== 'ready' && !hasText) {
     return (
       <div className="flex-1 flex flex-col min-h-0">
         {header}
@@ -148,7 +151,7 @@ export function TranscriptPanel({
     )
   }
 
-  if (status === 'processing' || status === 'not_started') {
+  if ((status === 'processing' || status === 'not_started') && !hasText) {
     const pct = transcript?.transcription_progress ?? 0
     return (
       <div className="flex-1 flex flex-col min-h-0">
@@ -183,7 +186,7 @@ export function TranscriptPanel({
     )
   }
 
-  if (status === 'failed') {
+  if (status === 'failed' && !hasText) {
     return (
       <div className="flex-1 flex flex-col min-h-0">
         {header}
@@ -222,6 +225,11 @@ export function TranscriptPanel({
   return (
     <div className="flex-1 flex flex-col min-h-0">
       {header}
+      {running && (
+        <p className="viewer-transcript-head shrink-0 border-b border-border/60 px-4 py-2 text-xs text-text-tertiary">
+          Updating this transcript… {transcript?.transcription_progress ?? 0}%
+        </p>
+      )}
       {onRecogniseSpeakers && transcript?.can_recognise_speakers && (
         <div className="viewer-transcript-head flex shrink-0 items-center justify-between gap-3 border-b border-border/60 px-4 py-2">
           <p className="min-w-0 text-xs text-text-tertiary" role={recogniseError ? 'alert' : undefined}>

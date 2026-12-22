@@ -850,6 +850,12 @@ def _fill_from_segments(db: Session, asset: Asset, media_file: MediaFile,
     return True
 
 
+def _keep_old_transcript(media_file: MediaFile) -> None:
+    """Cancelling a run that was redoing a transcript leaves that one finished."""
+    if media_file.s3_key_transcript:
+        media_file.transcription_status = TranscriptionStatus.ready
+
+
 @router.get("/assets/{asset_id}/transcript", response_model=TranscriptResponse)
 def get_asset_transcript(
     asset_id: uuid.UUID,
@@ -899,7 +905,9 @@ def get_asset_transcript(
         transcription_enabled=asset.transcription_enabled,
         language=media_file.transcript_language,
     )
-    if media_file.transcription_status != TranscriptionStatus.ready:
+    # While a transcript is made again, the one there is stays readable.
+    if (media_file.transcription_status != TranscriptionStatus.ready
+            and not media_file.s3_key_transcript):
         return response
 
     if media_file.s3_key_captions:
@@ -907,7 +915,7 @@ def get_asset_transcript(
 
     stored = _fill_from_segments(db, asset, media_file, response)
     member = get_project_member(db, asset.project_id, current_user.id)
-    if stored and member is not None and member.role in (ProjectRole.owner, ProjectRole.editor):
+    if stored and member is not None and member.role not in (ProjectRole.reviewer, ProjectRole.viewer):
         # The roster to pick from, for those who can name a voice. A viewer
         # sees who speaks in this file, not everybody the project has named.
         response.known_speakers = sorted(
@@ -939,7 +947,8 @@ def get_asset_transcript(
             )
 
     response.can_recognise_speakers = bool(
-        response.segments and not response.voices and asset.transcription_enabled
+        media_file.transcription_status == TranscriptionStatus.ready
+        and response.segments and not response.voices and asset.transcription_enabled
         and diarizer.unavailable_reason() is None
     )
     return response
@@ -1194,6 +1203,7 @@ def set_asset_transcription(
             # before its handler runs -- which is the point of terminate --
             # nothing else will ever write this row.
             media_file.transcription_status = TranscriptionStatus.not_started
+            _keep_old_transcript(media_file)
             media_file.transcription_progress = None
             media_file.transcription_task_id = None
             cancelled = True

@@ -181,6 +181,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # The API runs the migrations on start; this worker reads the newest columns.
+      api:
+        condition: service_healthy
     volumes:
       # Whisper weights are fetched from the HF hub on first use. Without
       # this volume, the mandatory `--no-cache` rebuilds would re-download a

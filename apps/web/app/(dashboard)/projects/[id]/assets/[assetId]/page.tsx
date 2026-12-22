@@ -1309,9 +1309,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
             assetId={asset.id}
             comments={comments}
             className="flex-1 min-h-0"
-            captionsUrl={
-              transcript?.transcription_status === 'ready' ? captionsUrl : null
-            }
+            captionsUrl={captionsUrl}
             captionsLanguage={transcript?.language ?? null}
             cube={lut.cube}
             lutPicker={lutPicker}

@@ -757,6 +757,10 @@ def _stage_gate(db, s3, media_file_id, tracks, raw, gated_key, profile, force: b
     return data, True
 
 
+#: How often recognition may be started and not finish before it is skipped.
+SPEAKER_ATTEMPTS = 2
+
+
 def _stage_speakers(db, s3, media_file_id, tracks, gated_data, source, workdir, speakers_key,
                     progress, profile, force: bool):
     """Give every word its voice, and cut segments where the speaker changes.
@@ -780,6 +784,13 @@ def _stage_speakers(db, s3, media_file_id, tracks, gated_data, source, workdir, 
         if data is not None:
             progress.speakers(1.0)
             return data, False
+    if job.status == SnippetJobStatus.running and job.attempts >= SPEAKER_ATTEMPTS:
+        # Still "running" means the worker died in it, most likely for lack of
+        # memory. Once more would probably do the same, for ever.
+        _job_fail(db, media_file_id, stage,
+                  f"The worker was killed {job.attempts} times while recognising speakers")
+        progress.speakers(1.0)
+        return gated_data, False
     try:
         _job_start(db, job)
         mapped = {
@@ -857,10 +868,45 @@ def _names_given(db, media_file_id) -> list:
     )
 
 
+def _keep_old_voices(db, media_file_id, tracks: dict) -> dict:
+    """The previous transcript's voices for a run that could not tell any.
+
+    Recognition that is off or failed must not undo who is who: a new segment
+    takes the voice heard for most of it on the same track before.
+    """
+    if any(s.get("voice") is not None for segments in tracks.values() for s in segments):
+        return tracks
+    old = (
+        db.query(TranscriptSegment.track_index, TranscriptSegment.start_ms,
+                 TranscriptSegment.end_ms, TranscriptSegment.voice_index)
+        .filter(TranscriptSegment.media_file_id == media_file_id,
+                TranscriptSegment.voice_index.isnot(None))
+        .all()
+    )
+    if not old:
+        return tracks
+
+    def _voiced(track, seg):
+        start, end = _ms(seg["start"]), _ms(seg["end"])
+        heard: dict = {}
+        for o_track, o_start, o_end, voice in old:
+            shared = min(end, o_end) - max(start, o_start)
+            if o_track == track and shared > 0:
+                heard[voice] = heard.get(voice, 0) + shared
+        for voice, shared in heard.items():
+            if shared * 2 > end - start:
+                return {**seg, "voice": voice}
+        return seg
+
+    return {t: [_voiced(t, s) for s in segments] for t, segments in tracks.items()}
+
+
 def _speakers_of_segments(tracks: dict, mapping: dict, given: list) -> dict:
     """{(track, voice): speaker_id} for {track: [segment]}.
 
-    1. The name most of the voice's speech had in the previous transcript.
+    1. The name more than half of the voice's speech had in the previous
+       transcript. Speech nobody had named counts against it, so that a name
+       cannot move to somebody who only overlaps it.
     2. The person the track is mapped to, for the track's main voice; and for
        that voice wherever else it is heard.
     3. A track without voices belongs to its mapped person entirely, which is
@@ -871,12 +917,14 @@ def _speakers_of_segments(tracks: dict, mapping: dict, given: list) -> dict:
     for track, start, end, speaker_id in given:
         by_track.setdefault(track, []).append((start, end, speaker_id))
     votes: dict = {}
+    spoken: dict = {}
     for track, segments in tracks.items():
         old = sorted(by_track.get(track, []), key=lambda o: (o[0], o[1]))
         for seg in segments:
             if seg.get("voice") is None:
                 continue
             start, end = _ms(seg["start"]), _ms(seg["end"])
+            spoken[seg["voice"]] = spoken.get(seg["voice"], 0) + end - start
             for o_start, o_end, speaker_id in old:
                 if o_start >= end:
                     break
@@ -884,7 +932,11 @@ def _speakers_of_segments(tracks: dict, mapping: dict, given: list) -> dict:
                 if shared > 0:
                     tally = votes.setdefault(seg["voice"], {})
                     tally[speaker_id] = tally.get(speaker_id, 0) + shared
-    names = {v: max(sorted(t, key=str), key=lambda s: t[s]) for v, t in votes.items()}
+    names = {}
+    for voice, tally in votes.items():
+        best = max(sorted(tally, key=str), key=lambda s: tally[s])
+        if tally[best] * 2 > spoken[voice]:
+            names[voice] = best
     main = {t: main_voice(segments) for t, segments in tracks.items()}
     for track, voice in sorted(main.items()):
         if track in mapping and voice is not None:
@@ -905,7 +957,17 @@ def _finish_media_file(media_file) -> None:
     media_file.transcription_status = TranscriptionStatus.ready
 
 
-def _stage_store(db, media_file, media_file_id, gated_data, output_prefix, profile, force: bool):
+def _has_words(db, s3, media_file) -> bool:
+    """Is there a transcript with anything in it to lose?"""
+    if (db.query(TranscriptSegment.id)
+            .filter(TranscriptSegment.media_file_id == media_file.id).first() is not None):
+        return True
+    if not media_file.s3_key_transcript:
+        return False
+    return bool((_s3_get_json(s3, media_file.s3_key_transcript) or {}).get("segments"))
+
+
+def _stage_store(db, s3, media_file, media_file_id, gated_data, output_prefix, profile, force: bool):
     """Segments + words in one transaction, plus the panel's transcript files.
 
     A done store stage is kept when nothing before it ran (a resume where
@@ -932,6 +994,19 @@ def _stage_store(db, media_file, media_file_id, gated_data, output_prefix, profi
 
     tracks_data = {int(k): v for k, v in gated_data["tracks"].items()}
     gated = {t: v["segments"] for t, v in tracks_data.items()}
+    if not any(gated.values()) and _has_words(db, s3, media_file):
+        logger.warning("Media file %s: nothing heard this time; keeping the transcript it has",
+                       media_file_id)
+        _finish_media_file(media_file)
+        job.status = SnippetJobStatus.done
+        job.error = f"{NO_SPEECH_FOUND}; the previous transcript was kept"
+        job.finished_at = _now()
+        language = media_file.transcript_language
+        count = (db.query(TranscriptSegment)
+                 .filter(TranscriptSegment.media_file_id == media_file_id).count())
+        db.commit()
+        return language, count, count, None
+    gated = _keep_old_voices(db, media_file_id, gated)
     speakers = _speakers_of_segments(
         gated,
         {
@@ -1254,17 +1329,19 @@ def _run_pipeline(task, db, asset, version, media_file, profile: Profile):
     stage = None
     workdir = None
 
-    def _fail_without_retry(message: str, existing_transcript_stays: bool) -> None:
+    def _status_after_failure() -> TranscriptionStatus:
+        # A re-run that fails leaves the previous transcript as it was.
+        if media_file.s3_key_transcript:
+            return TranscriptionStatus.ready
+        return TranscriptionStatus.failed
+
+    def _fail_without_retry(message: str) -> None:
         try:
             db.rollback()
             _job_fail(db, media_file_id, stage, message)
             media_file.transcription_task_id = None
             media_file.transcription_progress = None
-            if existing_transcript_stays and media_file.s3_key_transcript:
-                # Untouched: the transcript that was there is still there.
-                media_file.transcription_status = TranscriptionStatus.ready
-            else:
-                media_file.transcription_status = TranscriptionStatus.failed
+            media_file.transcription_status = _status_after_failure()
             db.commit()
         except Exception:
             logger.exception("Could not record transcription failure for version %s", version_id)
@@ -1347,7 +1424,7 @@ def _run_pipeline(task, db, asset, version, media_file, profile: Profile):
 
         stage = profile.stage_prefix + SNIPPET_STAGE_STORE
         language, segment_count, rows, words = _stage_store(
-            db, media_file, media_file_id, voiced_data, output_prefix, profile, force=changed,
+            db, s3, media_file, media_file_id, voiced_data, output_prefix, profile, force=changed,
         )
         if words is None:
             logger.info(
@@ -1395,10 +1472,10 @@ def _run_pipeline(task, db, asset, version, media_file, profile: Profile):
 
     except _SnippetRefused as exc:
         logger.warning("Transcription refused for version %s: %s", version_id, exc)
-        _fail_without_retry(str(exc), existing_transcript_stays=True)
+        _fail_without_retry(str(exc))
     except _SnippetFatal as exc:
         logger.error("Transcription failed for version %s: %s", version_id, exc)
-        _fail_without_retry(str(exc), existing_transcript_stays=False)
+        _fail_without_retry(str(exc))
     except Exception as exc:
         logger.exception(
             "Transcription failed for asset %s version %s at stage %s",
@@ -1410,7 +1487,7 @@ def _run_pipeline(task, db, asset, version, media_file, profile: Profile):
             _job_fail(db, media_file_id, stage, f"{type(exc).__name__}: {exc}")
             media_file.transcription_task_id = None
             media_file.transcription_progress = None
-            media_file.transcription_status = TranscriptionStatus.failed
+            media_file.transcription_status = _status_after_failure()
             db.commit()
         except Exception:
             logger.exception("Could not mark transcription failed for version %s", version_id)

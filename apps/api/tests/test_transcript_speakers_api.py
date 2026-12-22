@@ -136,3 +136,17 @@ def test_ordinary_transcripts_are_not_search_moments(pg, world, api):
                       status=SnippetJobStatus.done))
     pg.commit()
     assert all_items(api.as_(world.viewer).get(url, params={"q": "glacier"}).json()) == []
+
+
+@pytest.mark.parametrize("state", ["processing", "failed"])
+def test_the_old_transcript_is_readable_while_it_is_made_again(db, world, api, state):
+    from apps.api.models.asset import TranscriptionStatus
+    give_voices(db, world)
+    world.alpha_mf.transcription_status = TranscriptionStatus(state)
+    world.alpha_mf.s3_key_transcript = "t/transcript.json"
+    world.alpha_mf.s3_key_captions = "t/captions.vtt"
+    db.commit()
+    body = transcript(api, world.viewer, world.alpha)
+    assert body["transcription_status"] == state
+    assert body["segments"] and body["captions_url"]
+    assert body["can_recognise_speakers"] is False

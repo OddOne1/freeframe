@@ -103,20 +103,24 @@ def select_tracks(audio_streams, mapped_tracks) -> tuple[list[int], str]:
 def select_general_tracks(audio_streams, mapped_tracks) -> tuple[list[int], str]:
     """`select_tracks` for a file nobody laid out for transcription.
 
-    A file whose audio tracks are tagged with different languages is one
-    programme dubbed, not one recording on several microphones: the first
-    track stands for all of them. Everything else is `select_tracks`.
+    Every audio track is read: nothing says that a stereo or 5.1 track beside
+    a mono one is a mix of it, and the mono one may be silence or timecode.
+    Copies are skipped (`is_same_signal`) and words heard twice are dropped
+    (`drop_repeated_words`) once the audio has been looked at. A file whose
+    tracks are tagged with different languages is one programme dubbed: the
+    first track stands for all of them.
     """
-    tracks, reason = select_tracks(audio_streams, mapped_tracks)
+    usable = [s for s in audio_streams or []
+              if isinstance(s, dict) and _track_index_of(s.get("audio_index")) is not None]
+    tracks = sorted({s["audio_index"] for s in usable})
     if len(tracks) < 2 or any(_track_index_of(r) is not None for r in (mapped_tracks or [])):
-        return tracks, reason
+        return select_tracks(audio_streams, mapped_tracks)
     languages = {
-        str(s.get("language")).lower() for s in audio_streams
-        if s.get("audio_index") in tracks and s.get("language")
+        str(s.get("language")).lower() for s in usable if s.get("language")
     } - {"und", "zxx", "mis", "mul"}
     if len(languages) > 1:
         return tracks[:1], f"{len(tracks)} tracks in {len(languages)} languages; using {tracks[:1]}"
-    return tracks, reason
+    return tracks, f"{len(tracks)} audio streams; using {tracks}"
 
 
 def audio_streams_from_ffprobe(payload) -> list[dict]:

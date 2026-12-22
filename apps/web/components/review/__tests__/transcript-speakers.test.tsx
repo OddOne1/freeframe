@@ -98,3 +98,20 @@ describe('speakers in the transcript', () => {
     expect(onRecogniseSpeakers).toHaveBeenCalled()
   })
 })
+
+describe('a transcript that is being made again', () => {
+  it.each(['processing', 'failed', 'not_started'] as const)(
+    'stays readable while the status is %s',
+    (status) => {
+      panel({ transcription_status: status, transcription_progress: 40 })
+      expect(screen.getByText('Wie war das?')).toBeInTheDocument()
+      expect(screen.queryByRole('progressbar')).toBeNull()
+      expect(screen.queryByText('Transcription failed')).toBeNull()
+    },
+  )
+
+  it('says that it is updating', () => {
+    panel({ transcription_status: 'processing', transcription_progress: 40 })
+    expect(screen.getByText(/Updating this transcript… 40%/)).toBeInTheDocument()
+  })
+})
