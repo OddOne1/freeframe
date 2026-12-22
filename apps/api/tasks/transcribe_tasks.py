@@ -970,6 +970,26 @@ def snippet_detect_input(db, media_file_id) -> dict:
     }
 
 
+def drop_outdated_ai_picks(db, media_file_id) -> int:
+    """Delete untouched AI picks made from a transcript that has been replaced.
+
+    Their times and words belong to the old one. The AI cannot be left to do
+    it: it may be switched off for this project by now, and when it is on it
+    gets to the file later. A speaker being named keeps the segments, and so
+    the picks. Does not commit.
+    """
+    transcribed_at = (
+        db.query(func.max(TranscriptSegment.created_at))
+        .filter(TranscriptSegment.media_file_id == media_file_id)
+        .scalar()
+    )
+    query = db.query(Snippet).filter(
+        Snippet.media_file_id == media_file_id, *replaceable_snippets(local_ai=True))
+    if transcribed_at is not None:  # none at all: the new transcript is empty
+        query = query.filter(Snippet.created_at < transcribed_at)
+    return query.delete(synchronize_session=False)
+
+
 def run_detect_for_media_file(db, media_file_id) -> dict:
     """Detect and store this file's clip suggestions. Raises on failure.
 
@@ -985,7 +1005,9 @@ def run_detect_for_media_file(db, media_file_id) -> dict:
         return {"removed": 0, "created": 0, "skipped": 0, "tracks": [], "hidden": True}
     media_file = snippet_detect_input(db, media_file_id)
     rows = detect_snippets(media_file)
+    outdated = drop_outdated_ai_picks(db, media_file_id)
     result = replace_keyword_snippets(db, media_file_id, rows)
+    result["removed"] += outdated
     result["tracks"] = sorted(media_file["tracks"])
     return result
 

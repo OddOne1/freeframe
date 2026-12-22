@@ -374,6 +374,34 @@ def test_ai_and_keyword_picks_stand_side_by_side(pg, world, ai, tasks):
     assert [c for c in of("keyword") if c.status == SnippetStatus.suggested] == []
 
 
+def test_a_replaced_transcript_takes_the_old_ai_picks_with_it(pg, world, ai, tasks):
+    from apps.api.models.snippet import (
+        Snippet, SnippetProjectSettings, SnippetStatus, TranscriptSegment,
+    )
+    from apps.api.tasks.transcribe_tasks import run_detect_for_media_file
+
+    _judgeable(pg, world)
+    _judge(pg, tasks)
+    approved = Snippet(media_file_id=world.beta_mf.id, start_ms=80_000, end_ms=85_000,
+                       source="llm", generator="local-ai:x", status=SnippetStatus.approved)
+    pg.add(approved)
+    pg.get(SnippetProjectSettings, world.A.id).ai_judge = False
+    pg.commit()
+
+    def ai_picks():
+        return [c for c in _beta_clips(pg, world) if c.source == "llm"]
+
+    # Switched off, same transcript (a speaker was named): the picks stay.
+    run_detect_for_media_file(pg, world.beta_mf.id)
+    assert len(ai_picks()) == 2
+    # A new transcript. (Later by hand: one test transaction has one now().)
+    pg.query(TranscriptSegment).filter_by(media_file_id=world.beta_mf.id).update(
+        {"created_at": datetime.now(timezone.utc) + timedelta(hours=1)})
+    pg.commit()
+    run_detect_for_media_file(pg, world.beta_mf.id)
+    assert [c.id for c in ai_picks()] == [approved.id]
+
+
 def test_nothing_is_judged_twice(pg, world, ai, tasks):
     from apps.api.models.snippet import SnippetJob, SnippetProjectSettings
 
