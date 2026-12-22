@@ -334,26 +334,44 @@ def _beta_clips(db, world):
     return db.query(Snippet).filter_by(media_file_id=world.beta_mf.id).order_by(Snippet.start_ms).all()
 
 
-def test_the_ai_replaces_untouched_suggestions_only(pg, world, ai, tasks):
+def test_ai_and_keyword_picks_stand_side_by_side(pg, world, ai, tasks):
     from apps.api.models.snippet import Snippet, SnippetStatus
+    from apps.api.tasks.transcribe_tasks import run_detect_for_media_file
 
     _judgeable(pg, world)
-    old = Snippet(media_file_id=world.beta_mf.id, start_ms=41_000, end_ms=60_000,
-                  title="Keyword pick", source="keyword")
+    keyword = Snippet(media_file_id=world.beta_mf.id, start_ms=41_000, end_ms=60_000,
+                      title="Keyword pick", source="keyword")
+    old_ai = Snippet(media_file_id=world.beta_mf.id, start_ms=70_000, end_ms=75_000,
+                     title="Old AI pick", source="llm", generator="local-ai:old")
+    # No generator: kept, and in the way of new suggestions like any import.
     imported = Snippet(media_file_id=world.beta_mf.id, start_ms=80_000, end_ms=85_000,
-                       title="Imported", source="llm", generator="claude")
-    pg.add_all([old, imported])
+                       title="Imported", source="llm")
+    pg.add_all([keyword, old_ai, imported])
     pg.commit()
 
+    def of(kind):
+        return [c for c in _beta_clips(pg, world) if c.source == kind]
+
     assert _judge(pg, tasks) == 1
-    clips = _beta_clips(pg, world)
-    titles = [c.title for c in clips]
-    assert "Keyword pick" not in titles and "Imported" in titles
-    # The rejected clip at 0-10 s stays, and nothing is suggested over it.
-    assert [c.start_ms for c in clips if c.status == SnippetStatus.rejected] == [0]
-    ours = [c for c in clips if (c.generator or "").startswith("local-ai:")]
+    ours = [c for c in of("llm") if (c.generator or "").startswith("local-ai:")]
+    # The AI's own earlier pick is gone; its new one overlaps the keyword pick.
     assert [(c.start_ms, c.title, c.reason, c.quality_score, c.speaker_id) for c in ours] == [
         (40_000, "AI title", "A clear point.", 0.8, world.ben.id)]
+    assert [c.title for c in of("keyword") if c.status == SnippetStatus.suggested] == ["Keyword pick"]
+    assert "Imported" in [c.title for c in of("llm")]
+
+    # Detecting again replaces the keyword suggestions only, and suggests the
+    # span the AI also picked.
+    run_detect_for_media_file(pg, world.beta_mf.id)
+    assert [c.id for c in of("llm") if c.generator] == [c.id for c in ours]
+    again = [c.start_ms for c in of("keyword") if c.status == SnippetStatus.suggested]
+    assert again == [40_000]
+
+    # An approved AI pick is a decision: no keyword twin beside it any more.
+    pg.get(Snippet, ours[0].id).status = SnippetStatus.approved
+    pg.commit()
+    run_detect_for_media_file(pg, world.beta_mf.id)
+    assert [c for c in of("keyword") if c.status == SnippetStatus.suggested] == []
 
 
 def test_nothing_is_judged_twice(pg, world, ai, tasks):

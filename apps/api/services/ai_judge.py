@@ -4,7 +4,7 @@ services/snippet_detect.py stays the first stage: it finds every span that is
 one complete thought by one speaker, which code does reliably and a small
 model does not. It then hands over more spans than a file should get, the
 model reads each one and scores it against the project's clip directions,
-and the best are stored as suggestions in place of the keyword ones.
+and the best are stored as suggestions beside the keyword ones.
 
 Clips a person approved, rejected, edited, imported or made are never touched
 (tasks/transcribe_tasks.replaceable_snippets).

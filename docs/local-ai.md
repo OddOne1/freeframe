@@ -5,9 +5,10 @@ Two things, both on your own server. No transcript leaves it.
 - **Search by meaning.** SocialSnippet search also shows passages and clips that
   mean something close to the query, in any language, below the keyword hits.
 - **Clip picking.** A language model reads the candidate clips of a file and
-  suggests the ones that fit the project's "clip directions". It replaces only
-  keyword suggestions nobody has touched. It is off per project until the owner
-  turns it on (`ai_judge` in the SocialSnippet settings API; no screen yet).
+  suggests the ones that fit the project's "clip directions". Its picks are
+  added beside the keyword suggestions, so the same moment can appear twice,
+  once from each. It is off per project until the owner turns it on in the
+  SocialSnippet settings.
 
 ## Switching it on
 

@@ -117,7 +117,9 @@ def preview(db, media_file_id) -> dict:
     Reads the same words and runs the same detection as the real thing, then
     COUNTS the rows that would go instead of deleting them.
     """
-    from apps.api.tasks.transcribe_tasks import replaceable_snippets, snippet_detect_input
+    from apps.api.tasks.transcribe_tasks import (
+        replaceable_snippets, snippet_detect_input, untouched_suggestions,
+    )
 
     rows = detect_snippets(snippet_detect_input(db, media_file_id))
     removed = (
@@ -128,7 +130,7 @@ def preview(db, media_file_id) -> dict:
     kept = [
         {"start_ms": start, "end_ms": end}
         for start, end in db.query(Snippet.start_ms, Snippet.end_ms)
-        .filter(Snippet.media_file_id == media_file_id, not_(and_(*replaceable_snippets())))
+        .filter(Snippet.media_file_id == media_file_id, not_(and_(*untouched_suggestions())))
         .all()
     ]
     rows, skipped = drop_overlapping(rows, kept)

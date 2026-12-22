@@ -204,7 +204,7 @@ def judge_file(db, media_file_id, directions, signature: str, deadline: float) -
     if media_file_is_hidden(db, media_file_id):
         return True  # hidden while the model was reading; its clips stay as they were
     picked = ai_judge.pick(rows, [judgments[k] for k in keys], media_file["duration_ms"])
-    result = replace_keyword_snippets(db, media_file_id, picked)
+    result = replace_keyword_snippets(db, media_file_id, picked, local_ai=True)
     state = _state(db, media_file_id)
     state.judgments = {k: judgments[k] for k in keys}
     state.judge_signature = signature
