@@ -64,7 +64,7 @@ already handed out. This is stricter than the older share links, whose video and
 to 72 hours. Video therefore goes through the API instead of straight from storage, marked
 `private, no-store`.
 
-**A dead link says nothing.** Unknown, off, expired, or its creator's account deleted: the same 404, before a password
+**A dead link says nothing.** Unknown, off, expired, or its creator's account deactivated or deleted: the same 404, before a password
 is asked for. A working link says only that it needs a password, not even its name.
 
 **Tokens are narrow.** The address holds 256 random bits. The session (12 hours) is kept in the browser tab and sent
@@ -95,6 +95,9 @@ renders at a time per link.
 `apps/api/tests/test_library.py` is written as attacks on the rules above and runs on SQLite and Postgres.
 
 ## Not there yet
+
+- Search looks through the newest 5,000 clips a reader may see. Older ones do not appear, without a notice.
+  A misspelt three-word search over 5,000 clips takes about a second of server time.
 
 - Audio-only clips cannot be saved.
 - Library files are not counted in the storage display.

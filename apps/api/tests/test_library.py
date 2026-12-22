@@ -18,6 +18,7 @@ from apps.api.models.library import (
     LibraryClip, LibraryDownload, LibraryLink, LibraryLinkActivity, LibraryListClip,
 )
 from apps.api.models.snippet import Snippet
+from apps.api.models.user import UserStatus
 from apps.api.services import library, library_search
 from apps.api.services.library_search import Doc
 from apps.api.tests.test_snippet_api import api, db, pg_engine, world  # noqa: F401  -- fixtures
@@ -309,6 +310,20 @@ def test_every_dead_link_gives_the_same_answer_before_asking_for_a_password(db, 
     assert lib.client.unlock().status_code == 200
 
 
+@pytest.mark.parametrize("gone", [
+    {"status": UserStatus.deactivated},
+    {"deleted_at": datetime(2026, 1, 1, tzinfo=timezone.utc)},
+], ids=["deactivated", "deleted"])
+def test_a_link_dies_with_its_creators_account(db, world, api, lib, gone):
+    assert lib.client.unlock().status_code == 200
+    url = lib.client.clips()["items"][0]["stream_url"]
+    for field, value in gone.items():
+        setattr(world.editor, field, value)
+    db.commit()
+    for r in (lib.client.get(""), lib.client.unlock(), lib.client.get("/clips"), lib.client.fetch(url)[0]):
+        assert r.status_code == 404, r.text
+
+
 def test_what_a_client_gets_says_nothing_about_the_project(db, world, api, lib):
     lib.client.unlock()
     page = lib.client.clips()
@@ -574,6 +589,10 @@ def test_search_by_meaning_adds_close_results_and_never_breaks_search():
 def test_search_filters_and_facets_over_http(db, world, api, lib):
     second = _save(api, world.editor, world.D1.id)
     _ready(db, second)
+    # Saved within the same second, the two can tie and swap places.
+    for clip_id, day in ((lib.clip, 1), (second, 2)):
+        db.get(LibraryClip, uuid.UUID(clip_id)).created_at = datetime(2026, 1, day, tzinfo=timezone.utc)
+    db.commit()
     get = lambda **p: api.as_(world.viewer).get("/library/clips", params=p).json()  # noqa: E731
     page = get(q="river")
     assert [(i["id"], i["match"]) for i in page["items"]] == [(lib.clip, "exact"), (second, "close")]

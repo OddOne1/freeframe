@@ -24,6 +24,7 @@ from ..models.library import (
 )
 from ..models.project import Project, ProjectMember, ProjectRole
 from ..models.snippet import SnippetSpeaker, TranscriptSegment, TranscriptWord
+from ..models.user import User, UserStatus
 from . import library_search, snippet_export
 from .snippet_detect import join_words
 
@@ -393,8 +394,9 @@ def new_token() -> str:
 
 def find_link(db, token: str) -> Optional[LibraryLink]:
     """The link, or None for every reason it might not work: unknown, off,
-    expired, ownerless, or this server is a satellite. The caller answers all
-    of them the same way, before any password is asked for."""
+    expired, ownerless, its creator deactivated or deleted, or this server is a
+    satellite. The caller answers all of them the same way, before any password
+    is asked for."""
     from .sync_role import is_satellite
 
     if not _TOKEN.match(token or ""):
@@ -408,6 +410,14 @@ def find_link(db, token: str) -> Optional[LibraryLink]:
             expires = expires.replace(tzinfo=timezone.utc)
         if expires <= datetime.now(timezone.utc):
             return None
+    creator = (
+        db.query(User.id)
+        .filter(User.id == link.created_by, User.deleted_at.is_(None),
+                User.status != UserStatus.deactivated)
+        .first()
+    )
+    if creator is None:
+        return None
     return None if is_satellite(db) else link
 
 
