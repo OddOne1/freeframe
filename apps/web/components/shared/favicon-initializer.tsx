@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react'
 import { useSiteSettings } from '@/hooks/use-site-settings'
+import { siteIconHref } from '@/lib/site-icon'
 
 // Marker attribute so this component can find and remove *only* the extra
 // link element it created itself -- never the one Next's App Router
@@ -16,16 +17,12 @@ import { useSiteSettings } from '@/hooks/use-site-settings'
 const REFRESH_MARKER = 'data-ff-favicon-refresh'
 
 /**
- * Swaps the browser tab's favicon at runtime when a workspace has a custom
- * one configured. Next.js's file-based app/favicon.ico convention already
- * renders a default <link rel="icon"> on every page load, and
- * generateMetadata in app/layout.tsx now sets the correct custom one
- * server-side for the very first response too -- this component only
- * needs to run when settings change *after* that initial load (e.g. a
- * superadmin uploads a new favicon while a tab is already open elsewhere),
- * keeping an open tab in sync without a full reload.
+ * Keeps an open tab's icon in sync when a superadmin uploads a new favicon.
+ * generateMetadata in app/layout.tsx already links the right icon for the
+ * first load; both use siteIconHref, so the URL here changes only when the
+ * upload does, not every time the settings are fetched again.
  *
- * Two things happen on every faviconUrl change:
+ * Two things happen when the icon changes:
  * 1. The React/SSR-owned <link rel="icon"> has its href mutated in place
  *    (safe -- never removed, so React's own reconciliation is untouched).
  * 2. A second, separately marked <link rel="icon"> -- created and owned
@@ -40,13 +37,15 @@ const REFRESH_MARKER = 'data-ff-favicon-refresh'
 export function FaviconInitializer() {
   const { faviconUrl } = useSiteSettings()
 
+  const href = faviconUrl ? siteIconHref(faviconUrl) : null
+
   useEffect(() => {
-    if (!faviconUrl) return
+    if (!href) return
 
     // 1. Mutate the SSR-owned link in place -- React keeps ownership.
     const primary = document.querySelector<HTMLLinkElement>("link[rel~='icon']:not([" + REFRESH_MARKER + "])")
-    if (primary && primary.href !== faviconUrl) {
-      primary.href = faviconUrl
+    if (primary && primary.getAttribute('href') !== href) {
+      primary.setAttribute('href', href)
     }
 
     // 2. Remove and recreate only our own marked link -- React never
@@ -54,10 +53,10 @@ export function FaviconInitializer() {
     document.querySelectorAll<HTMLLinkElement>('link[' + REFRESH_MARKER + ']').forEach((el) => el.remove())
     const refreshLink = document.createElement('link')
     refreshLink.rel = 'icon'
-    refreshLink.href = faviconUrl
+    refreshLink.href = href
     refreshLink.setAttribute(REFRESH_MARKER, '')
     document.head.appendChild(refreshLink)
-  }, [faviconUrl])
+  }, [href])
 
   return null
 }

@@ -1,5 +1,10 @@
 import type { SiteSettingsResponse } from '@/types'
 
+/** The API's address as seen from this server (see below). */
+export function apiInternalUrl(): string {
+  return process.env.API_INTERNAL_URL || 'http://localhost:8000'
+}
+
 /**
  * Site branding, fetched on the SERVER so the first HTML response already
  * carries it (§178).
@@ -34,11 +39,20 @@ import type { SiteSettingsResponse } from '@/types'
  *
  * Never throws: an unreachable backend at render time returns null and the
  * caller falls back to the bundled default, rather than failing the page.
+ *
+ * `fresh` skips the 60-second cache, for a caller that must see an upload
+ * the moment it happened (app/site-icon.png/route.ts).
  */
-export async function fetchSiteSettingsServer(): Promise<SiteSettingsResponse | null> {
+export async function fetchSiteSettingsServer(
+  { fresh = false }: { fresh?: boolean } = {},
+): Promise<SiteSettingsResponse | null> {
   try {
-    const internalUrl = process.env.API_INTERNAL_URL || 'http://localhost:8000'
-    const res = await fetch(internalUrl + '/site-settings', { next: { revalidate: 60 } })
+    const res = await fetch(
+      apiInternalUrl() + '/site-settings',
+      fresh
+        ? { cache: 'no-store', signal: AbortSignal.timeout(5000) }
+        : { next: { revalidate: 60 } },
+    )
     if (!res.ok) return null
     return (await res.json()) as SiteSettingsResponse
   } catch {
