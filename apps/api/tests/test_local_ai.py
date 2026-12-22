@@ -216,6 +216,33 @@ def test_a_server_that_is_down_leaves_the_old_index_alone(pg, world, ai, tasks):
     assert index_all(pg, tasks) == 1
 
 
+def test_a_file_that_always_fails_does_not_stop_the_others(pg, world, ai, tasks, monkeypatch):
+    from apps.api.models.ai import TranscriptAiState
+
+    real = ai_client.embed
+
+    def embed(texts, timeout=None):
+        if any("volcano" in t for t in texts):
+            raise AIUnavailable("HTTP 500")
+        return real(texts, timeout)
+
+    monkeypatch.setattr(ai_client, "embed", embed)
+    total = len(tasks.transcript_versions(pg))
+    assert index_all(pg, tasks) == total - 1
+    state = pg.get(TranscriptAiState, world.beta_mf.id)
+    assert state.index_failures == 1 and "HTTP 500" in state.index_error
+    assert state.index_retry_after > datetime.now(timezone.utc)
+    # Waiting, then tried again and waiting longer; healed once it works.
+    assert index_all(pg, tasks) == 0 and state.index_failures == 1
+    state.index_retry_after = datetime.now(timezone.utc)
+    pg.commit()
+    assert index_all(pg, tasks) == 0 and state.index_failures == 2
+    monkeypatch.setattr(ai_client, "embed", real)
+    state.index_retry_after = datetime.now(timezone.utc)
+    pg.commit()
+    assert index_all(pg, tasks) == 1 and state.index_error is None
+
+
 def _search(api, world, user, **params):
     r = api.as_(user).get(f"/projects/{world.A.id}/snippet/search", params=params)
     assert r.status_code == 200, r.text
@@ -361,6 +388,23 @@ def test_judging_stops_and_resumes(pg, world, ai, tasks):
     assert state is None or state.failures == 0  # not the file's fault
     ai.offline = False
     assert _judge(pg, tasks) == 1
+
+
+def test_a_file_hidden_while_the_model_reads_keeps_its_clips(pg, world, ai, tasks, monkeypatch):
+    from apps.api.models.snippet import SnippetHiddenAsset
+
+    _judgeable(pg, world)
+    before = [c.id for c in _beta_clips(pg, world)]
+    real = ai_client.chat_json
+
+    def hide_meanwhile(*args, **kwargs):
+        pg.add(SnippetHiddenAsset(asset_id=world.beta.id, project_id=world.A.id))
+        pg.commit()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ai_client, "chat_json", hide_meanwhile)
+    _judge(pg, tasks)
+    assert [c.id for c in _beta_clips(pg, world)] == before
 
 
 def test_a_file_the_model_chokes_on_backs_off(pg, world, ai, tasks, monkeypatch):

@@ -45,6 +45,9 @@ def upgrade() -> None:
         sa.Column("error", sa.Text(), nullable=True),
         sa.Column("failures", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("retry_after", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("index_error", sa.Text(), nullable=True),
+        sa.Column("index_failures", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("index_retry_after", sa.DateTime(timezone=True), nullable=True),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False,
                   server_default=sa.func.now()),
     )

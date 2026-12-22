@@ -19,6 +19,7 @@ from ..models.ai import AiTextVector, TranscriptAiState
 from ..models.asset import Asset, AssetVersion, MediaFile, TranscriptionStatus
 from ..models.snippet import (
     SnippetJob, SnippetJobStatus, SnippetProjectSettings, TranscriptSegment,
+    media_file_is_hidden,
 )
 from ..services import ai_judge, ai_search
 from ..services.ai_client import AIOffline, AIUnavailable
@@ -108,7 +109,8 @@ def judge_targets(db, project_id=None) -> list:
 def _state(db, media_file_id) -> TranscriptAiState:
     state = db.get(TranscriptAiState, media_file_id)
     if state is None:
-        state = TranscriptAiState(media_file_id=media_file_id, judgments={}, failures=0)
+        state = TranscriptAiState(media_file_id=media_file_id, judgments={}, failures=0,
+                                  index_failures=0)
         db.add(state)
     return state
 
@@ -117,12 +119,16 @@ def _succeeded(state) -> None:
     state.error, state.failures, state.retry_after = None, 0, None
 
 
+def _retry_at(failures: int):
+    minutes = min(RETRY_MAX_MINUTES, RETRY_MINUTES * 2 ** min(failures - 1, 10))
+    return _now() + timedelta(minutes=minutes)
+
+
 def _judging_failed(db, media_file_id, exc) -> None:
     db.rollback()
     state = _state(db, media_file_id)
     state.failures += 1
-    minutes = min(RETRY_MAX_MINUTES, RETRY_MINUTES * 2 ** min(state.failures - 1, 10))
-    state.retry_after = _now() + timedelta(minutes=minutes)
+    state.retry_after = _retry_at(state.failures)
     state.error = f"{type(exc).__name__}: {exc}"[:2000]
     db.commit()
 
@@ -136,7 +142,9 @@ def index_pending(db, transcripts: dict, budget_seconds: float) -> int:
     states = {s.media_file_id: s for s in db.query(TranscriptAiState)}
     pending = [
         (mf, index_signature(t)) for mf, t in transcripts.items()
-        if mf not in states or states[mf].index_signature != index_signature(t)
+        if mf not in states or (
+            states[mf].index_signature != index_signature(t)
+            and (states[mf].index_retry_after is None or states[mf].index_retry_after <= _now()))
     ]
     started, done = time.monotonic(), 0
     for media_file_id, signature in pending:
@@ -146,21 +154,24 @@ def index_pending(db, transcripts: dict, budget_seconds: float) -> int:
             chunks = ai_search.index_file(db, media_file_id)
             state = _state(db, media_file_id)
             state.index_signature = signature
+            state.index_error, state.index_failures, state.index_retry_after = None, 0, None
             db.commit()
             done += 1
             logger.info("Indexed media file %s: %d chunk(s)", media_file_id, chunks)
-        except AIUnavailable:
-            # The server is down or loading, not this file's fault.
+        except AIOffline:
+            # No server to ask: nothing to do with this file, and no point
+            # trying the next one.
             db.rollback()
             raise
         except Exception as exc:  # noqa: BLE001 -- one bad file must not stop the rest
-            # Marked as seen: the same transcript fails the same way, so it is
-            # tried again when it changes, not every minute.
+            # A timeout, a refused input or a bug: this file waits, longer
+            # each time, and the others go on.
             logger.exception("Could not index media file %s", media_file_id)
             db.rollback()
             state = _state(db, media_file_id)
-            state.index_signature = signature
-            state.error = f"{type(exc).__name__}: {exc}"[:2000]
+            state.index_failures = (state.index_failures or 0) + 1
+            state.index_retry_after = _retry_at(state.index_failures)
+            state.index_error = f"{type(exc).__name__}: {exc}"[:2000]
             db.commit()
     return done
 
@@ -190,6 +201,8 @@ def judge_file(db, media_file_id, directions, signature: str, deadline: float) -
         _state(db, media_file_id).judgments = dict(judgments)
         db.commit()
 
+    if media_file_is_hidden(db, media_file_id):
+        return True  # hidden while the model was reading; its clips stay as they were
     picked = ai_judge.pick(rows, [judgments[k] for k in keys], media_file["duration_ms"])
     result = replace_keyword_snippets(db, media_file_id, picked)
     state = _state(db, media_file_id)
@@ -269,7 +282,7 @@ def ai_tick():
         transcripts = transcript_versions(db)
         try:
             indexed = index_pending(db, transcripts, INDEX_BUDGET_SECONDS)
-        except AIUnavailable as exc:
+        except AIOffline as exc:
             logger.warning("Indexing stopped, will try again: %s", exc)
             indexed = 0
         return {"indexed": indexed, "judged": judge_pending(db, transcripts, JUDGE_BUDGET_SECONDS)}

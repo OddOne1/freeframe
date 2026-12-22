@@ -77,6 +77,13 @@ class TranscriptAiState(AssetBound, Base):
     #: Judging failures in a row; the file is retried later and later.
     failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     retry_after: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: The same for indexing, apart so that one kind of work succeeding does
+    #: not reset the other's wait.
+    index_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    index_failures: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0")
+    index_retry_after: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
