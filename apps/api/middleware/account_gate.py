@@ -72,6 +72,7 @@ EXEMPT_PREFIXES = (
     "/redoc",
     "/openapi.json",
     "/share/",
+    "/library/shared/",
     "/site-settings",
 )
 

@@ -22,6 +22,7 @@ interface HeaderProps {
 
 const LABEL_MAP: Record<string, string> = {
   projects: 'Projects',
+  library: 'Clip library',
   notifications: 'Notifications',
   settings: 'Settings',
   new: 'New',

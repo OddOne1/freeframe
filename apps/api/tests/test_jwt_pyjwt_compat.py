@@ -377,8 +377,8 @@ def test_every_jwt_decode_passes_an_explicit_algorithm_list():
             ):
                 kw = {k.arg for k in node.keywords}
                 calls.append((str(path.relative_to(REPO)), node.lineno, "algorithms" in kw))
-    # auth_service, global_rate_limit, hls_proxy, zip_download
-    assert len(calls) == 4, calls
+    # auth_service, global_rate_limit, hls_proxy, library, zip_download
+    assert len(calls) == 5, calls
     assert all(ok for _, _, ok in calls), calls
 
 

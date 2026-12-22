@@ -42,6 +42,7 @@ import type {
   SnippetTranscript,
   SnippetTranscriptWord,
 } from '@/types'
+import { SaveToLibrary } from '@/components/library/save-to-library'
 import { ClipExports } from './clip-exports'
 import {
   ClipMedia,
@@ -458,10 +459,21 @@ export const ClipCard = React.memo(function ClipCard(props: ClipCardProps) {
   // layouts, so opening or closing the card does not remount it and focus
   // stays on a button the `e` shortcut was pressed from.
   const exportsShown = canEdit && !audioOnly
-  const reviewActions = editable ? (
+  const reviewActions = editable || exportsShown ? (
     <div className="ml-auto flex items-center gap-1.5">
-      <SaveIndicator status={saveStatus} onRetry={() => void saver.flush()} />
-      {draft.status && (
+      {editable && <SaveIndicator status={saveStatus} onRetry={() => void saver.flush()} />}
+      {exportsShown && (
+        <SaveToLibrary
+          projectId={projectId}
+          sourceId={clip.id}
+          title={isMoment ? '' : draft.title ?? ''}
+          range={range}
+          disabled={!isValidClip(range, durationMs)}
+          className={cn(reviewBtn, 'border-border text-text-tertiary hover:border-accent/40 hover:text-accent')}
+          iconClassName={CLIP_ICON_3_5}
+        />
+      )}
+      {editable && draft.status && (
         <>
           <button
             type="button"
