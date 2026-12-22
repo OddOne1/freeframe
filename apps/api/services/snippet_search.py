@@ -21,6 +21,8 @@ auto-correlate it away.
    overlaps it and matches `plainto_tsquery('simple', q)`).
 2. With a query, the transcript hits no snippet covers become "moments":
    the matching sentence, padded with whole neighbouring sentences to 8-30 s.
+   With the local AI on, passages that only MEAN something close follow
+   (`_close_matches`), always below the keyword hits.
 3. Both are sorted and grouped in Python over their key columns, the page
    is cut, and only then are the page's files looked up -- one query.
 
@@ -36,15 +38,17 @@ import math
 import re
 import uuid
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 from sqlalchemy import exists, func, literal, or_, select, text, true, tuple_
 
+from ..models import snippet as snippet_models
 from ..models.asset import Asset, AssetType, AssetVersion, MediaFile
 from ..models.snippet import (
     Snippet, SnippetSpeaker, SnippetStatus, TranscriptSegment, TranscriptWord,
 )
+from . import ai_search
 from .search import LIKE_ESCAPE, like_contains
 from .snippet_detect import MAX_INTERNAL_GAP_MS, build_sentences, join_words
 
@@ -77,6 +81,9 @@ _TOPIC_SEP = "\x1f"
 #: quote; transcript text ranks by ts_rank (about 0.01-0.1) scaled so a
 #: strong transcript hit sits between a quote hit and a title hit.
 _W_TITLE, _W_TOPIC, _W_SPEAKER, _W_QUOTE, _W_TEXT = 3.0, 2.0, 2.0, 1.0, 10.0
+#: Close matches in meaning. Under the weakest transcript hit (ts_rank is
+#: about 0.01 at least, so 0.1), so the words that were typed always win.
+_W_MEANING = 0.05
 
 
 # ── Small helpers ──────────────────────────────────────────────────────────
@@ -316,6 +323,8 @@ class Hit:
     snippet: Optional[Snippet] = None
     #: Moments only: the padded text.
     text: Optional[str] = None
+    #: "keyword", or "meaning" for a close match (services/ai_search.py).
+    match: str = "keyword"
 
     @property
     def duration_ms(self) -> int:
@@ -340,9 +349,13 @@ class SearchResult:
     capped: bool = False
 
 
-def _matching_snippets(db, project_id, p: SearchParams, terms, speakers) -> tuple:
-    """([(Snippet, transcript_rank or None)], capped)."""
+def _matching_snippets(db, project_id, p: SearchParams, terms, speakers,
+                       media_file_ids=None) -> tuple:
+    """([(Snippet, transcript_rank or None)], capped). `media_file_ids` narrows
+    the project to these files."""
     query = Snippet.visible(db).filter(Snippet.media_file_id.in_(project_media_files(project_id)))
+    if media_file_ids is not None:
+        query = query.filter(Snippet.media_file_id.in_(media_file_ids))
     statuses = [SnippetStatus(s) for s in p.statuses] or list(DEFAULT_STATUSES)
     query = query.filter(Snippet.status.in_(statuses))
     if p.speaker_ids:
@@ -617,6 +630,93 @@ def _moments(db, project_id, p: SearchParams, terms) -> tuple:
     return out, capped
 
 
+def _close_matches(db, project_id, p: SearchParams, found: list) -> list:
+    """[Hit]: clips and moments that mean something close to the query.
+
+    Never repeats what the keywords found, obeys every filter, and ranks
+    below every keyword hit (`_W_MEANING`). Nothing when the local AI is off
+    or does not answer: the search is then the keyword search.
+    """
+    q = (p.q or "").strip()
+    if not q:
+        return []
+    scope = project_media_files(project_id)
+    # Files outside SocialSnippet also have transcripts once every transcript
+    # is stored (models/snippet.general_transcript_clause). They are not ours.
+    general = getattr(snippet_models, "general_transcript_clause", None)
+    if general is not None:
+        scope = scope.where(~general(MediaFile.id))
+    chunks = ai_search.similar_chunks(db, scope, q)
+    if not chunks:
+        return []
+    files = list({c.media_file_id for c in chunks})
+
+    def overlaps(a, b):
+        return (a.media_file_id == b.media_file_id
+                and a.start_ms < b.end_ms and a.end_ms > b.start_ms)
+
+    def covers(clip, chunk):
+        # A short clip inside a longer passage may well miss the part that
+        # matched, so it does not stand in for the passage.
+        shared = min(clip.end_ms, chunk.end_ms) - max(clip.start_ms, chunk.start_ms)
+        return (clip.media_file_id == chunk.media_file_id
+                and shared * 2 >= chunk.end_ms - chunk.start_ms)
+
+    # The same filters as the keyword search, only without its query.
+    rows, _capped = _matching_snippets(db, project_id, replace(p, q=None), [], {}, files)
+    clips = [s for s, _rank in rows]
+    all_clips = (
+        Snippet.visible(db)
+        .with_entities(Snippet.media_file_id, Snippet.start_ms, Snippet.end_ms)
+        .filter(Snippet.media_file_id.in_(files))
+        .all()
+    )
+    segments = (
+        TranscriptSegment.visible(db)
+        .with_entities(TranscriptSegment.media_file_id, TranscriptSegment.track_index,
+                       TranscriptSegment.start_ms, TranscriptSegment.end_ms,
+                       TranscriptSegment.speaker_id)
+        .filter(TranscriptSegment.media_file_id.in_(files))
+        .all()
+    )
+    moments_allowed = not (p.topics or p.sources or p.statuses)
+    seen = {h.snippet.id for h in found if h.snippet is not None}
+    out: list = []
+    for c in chunks:
+        rank = _W_MEANING * c.score
+        # The clip that shares most time with the matching passage.
+        shared = [(min(s.end_ms, c.end_ms) - max(s.start_ms, c.start_ms), s)
+                  for s in clips if covers(s, c)]
+        if shared:
+            _, s = max(shared, key=lambda x: (x[0], -x[1].start_ms))
+            if s.id not in seen:
+                seen.add(s.id)
+                out.append(Hit(
+                    kind="snippet", media_file_id=s.media_file_id, start_ms=s.start_ms,
+                    end_ms=s.end_ms, speaker_id=s.speaker_id, rank=rank, quality=s.quality_score,
+                    viral=s.viral_score, topics=list(s.topics or []), snippet=s, match="meaning",
+                ))
+            continue
+        duration = c.end_ms - c.start_ms
+        if (not moments_allowed
+                or (p.min_ms is not None and duration < p.min_ms)
+                or (p.max_ms is not None and duration > p.max_ms)
+                or any(covers(s, c) for s in all_clips)
+                or any(overlaps(h, c) for h in found)):
+            continue
+        talk: Counter = Counter()
+        for s in segments:
+            if s.track_index == c.track_index and overlaps(s, c):
+                talk[s.speaker_id] += min(s.end_ms, c.end_ms) - max(s.start_ms, c.start_ms)
+        speaker_id = talk.most_common(1)[0][0] if talk else None
+        if p.speaker_ids and speaker_id not in p.speaker_ids:
+            continue
+        out.append(Hit(kind="moment", media_file_id=c.media_file_id, start_ms=c.start_ms,
+                       end_ms=c.end_ms, speaker_id=speaker_id, rank=rank, text=c.text,
+                       match="meaning"))
+    return out
+
+
 _NONE_KEY = "none"
 
 
@@ -691,6 +791,7 @@ def search(db, project_id, p: SearchParams) -> SearchResult:
     ]
     moments, capped_m = _moments(db, project_id, p, terms)
     hits += moments
+    hits += _close_matches(db, project_id, p, hits)
 
     files = file_infos(db, [h.media_file_id for h in hits])
     key_fn = _sort_key(p.sort, files)

@@ -30,7 +30,7 @@ import uuid
 from datetime import datetime, timezone
 
 from botocore.exceptions import ClientError
-from sqlalchemy import insert, select
+from sqlalchemy import and_, insert, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from .celery_app import celery_app
@@ -43,6 +43,7 @@ from ..models.snippet import (
     SnippetSpeaker, SnippetStatus, SnippetTrackSpeaker, TranscriptSegment, TranscriptWord,
     media_file_is_hidden,
 )
+from ..services.ai_judge import GENERATOR_PREFIX as AI_GENERATOR_PREFIX, SOURCE as AI_SOURCE
 from ..services.snippet_detect import detect_snippets, drop_overlapping
 from ..services.snippet_transcribe import (
     NO_SPEECH, NO_SPEECH_FOUND, audio_streams_from_ffprobe, build_initial_prompt,
@@ -867,11 +868,13 @@ def replaceable_snippets():
     THE one statement of the rule, for the pipeline's detect stage,
     scripts/snippet_detect.py (and its --dry-run count), snippet_reprocess.py
     (through the pipeline) and the re-detect after a speaker is named:
-    `source='keyword'` AND `status='suggested'` AND never edited by a person.
-    Every other clip is kept, and each exclusion is deliberate:
+    `source='keyword'`, or picked by the local AI out of this detector's
+    candidates (services/ai_judge.py), AND `status='suggested'` AND never
+    edited by a person. The local AI replaces by the same rule. Every other
+    clip is kept, and each exclusion is deliberate:
 
-      * source `import`, `manual` or `llm` did not come from this detector,
-        so it is not the detector's to replace;
+      * source `import`, `manual` or any other `llm` did not come from this
+        detector, so it is not the detector's to replace;
       * a keyword row somebody APPROVED or REJECTED is a decision. Deleting
         it would either lose an approved clip or re-suggest one that was
         already turned down;
@@ -879,7 +882,11 @@ def replaceable_snippets():
         (`user_edited_at`) is their work, approved or not.
     """
     return (
-        Snippet.source == "keyword",
+        or_(
+            Snippet.source == "keyword",
+            and_(Snippet.source == AI_SOURCE,
+                 Snippet.generator.startswith(AI_GENERATOR_PREFIX + ":")),
+        ),
         Snippet.status == SnippetStatus.suggested,
         Snippet.user_edited_at.is_(None),
     )
@@ -926,6 +933,8 @@ def replace_keyword_snippets(db, media_file_id, rows) -> dict:
             status=SnippetStatus.suggested,
             source=row.get("source") or "keyword",
             generator=row.get("generator"),
+            # Detection's `reasons` (codes) stay out; this is the AI's sentence.
+            reason=row.get("reason"),
         ))
     db.commit()
     return {"removed": removed or 0, "created": len(rows), "skipped": skipped}

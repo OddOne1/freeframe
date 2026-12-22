@@ -19,6 +19,11 @@ class SnippetSettingsOut(BaseModel):
     export_retention_days: Optional[int] = None
     export_aspect: str
     caption_font: Optional[str] = None
+    #: The local AI picks the clip suggestions, by `clip_directions`.
+    ai_judge: bool = False
+    clip_directions: Optional[str] = None
+    #: Whether this server runs the local AI at all (AI_ENABLED).
+    ai_available: bool = False
     # False on a satellite server, where SocialSnippet is switched off
     # (docs/server-sync.md). The web app hides the entry entirely then.
     available: bool = True
@@ -35,6 +40,20 @@ class SnippetSettingsPatch(BaseModel):
     export_retention_days: Optional[int] = None
     export_aspect: Optional[ExportAspectLiteral] = None
     caption_font: Optional[str] = None
+    ai_judge: Optional[bool] = None
+    clip_directions: Optional[str] = None
+
+
+class SnippetAiStatusOut(BaseModel):
+    """How far the local AI has got with a project's transcripts."""
+
+    available: bool
+    #: Files with a transcript, and how many of them search by meaning covers.
+    transcripts: int = 0
+    indexed: int = 0
+    #: Files the AI picks clips for (0 while `ai_judge` is off), and how many are done.
+    to_judge: int = 0
+    judged: int = 0
 
 
 class SnippetProcessIn(BaseModel):
@@ -197,6 +216,10 @@ class Clip(BaseModel):
     #: has no source, generator or review status.
     source: Optional[SnippetSourceLiteral] = None
     generator: Optional[str] = None
+    #: The local AI's one sentence on why it picked this clip.
+    reason: Optional[str] = None
+    #: "meaning": found by search by meaning, without the searched words.
+    match: Literal["keyword", "meaning"] = "keyword"
     status: Optional[SnippetStatusLiteral] = None
     #: A person changed the title, topics or in/out points (PATCH sets
     #: snippets.user_edited_at). Always false for a moment.

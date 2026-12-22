@@ -186,9 +186,11 @@ def test_the_live_clause_reads_assets_deleted_at_for_every_asset_bound_model():
         AssetBound, Snippet, SnippetJob, SnippetTrackSpeaker, TranscriptEdit,
         TranscriptSegment, TranscriptWord,
     )
+    from apps.api.models.ai import TranscriptAiState, TranscriptChunk
 
-    models = [SnippetTrackSpeaker, TranscriptSegment, TranscriptWord, TranscriptEdit, SnippetJob, Snippet]
-    # Every AssetBound subclass is in the list, so a seventh one added later
+    models = [SnippetTrackSpeaker, TranscriptSegment, TranscriptWord, TranscriptEdit, SnippetJob, Snippet,
+              TranscriptChunk, TranscriptAiState]
+    # Every AssetBound subclass is in the list, so one added later
     # without a test fails here instead of being silently uncovered.
     def _leaves(cls):
         for sub in cls.__subclasses__():

@@ -381,6 +381,29 @@ class Settings(BaseSettings):
     # survive the gate.
     snippet_gate_min_keep_ratio: float = 0.5
 
+    # ── Local AI (docs/local-ai.md) ─────────────────────────────────────
+    #
+    # Search by meaning over transcripts, and a language model that picks
+    # clips. Two llama.cpp servers of this deployment (compose profile
+    # `ai`); nothing is sent anywhere else. Off: nothing is scheduled and
+    # every search is the keyword search it was.
+    ai_enabled: bool = False
+    ai_embed_url: str = "http://ai_embed:8080"
+    ai_llm_url: str = "http://ai_llm:8080"
+    # Names for the models the two servers were started with. They are part
+    # of what a stored result is keyed on: change the model and the name
+    # together, and everything is computed again.
+    ai_embed_model: str = "Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0"
+    ai_llm_model: str = "unsloth/Qwen3.5-4B-GGUF:Q4_K_M"
+    # The model gives 1024 values and is trained to be cut to fewer.
+    ai_embed_dimensions: int = 512
+    ai_embed_timeout_seconds: float = 120.0
+    # One clip takes seconds to a minute on a CPU.
+    ai_llm_timeout_seconds: float = 300.0
+    # Most candidate clips the language model reads per file. It is the
+    # whole cost of judging a file.
+    ai_judge_max_candidates: int = 60
+
     # Email settings - supports AWS SES or any SMTP server
     # If mail_provider is "ses", uses AWS SES with aws_mail_* credentials
     # If mail_provider is "smtp", uses standard SMTP with smtp_* settings

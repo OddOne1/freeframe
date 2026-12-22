@@ -388,7 +388,8 @@ def test_settings_read_by_any_member_and_hidden_from_outsiders(db, world, api):
     r = api.as_(world.viewer).get(f"/projects/{world.A.id}/snippet/settings")
     assert r.status_code == 200
     assert r.json() == {"enabled": True, "source_folder_id": None, "export_retention_days": 30,
-                        "export_aspect": "9:16", "caption_font": None, "available": True}
+                        "export_aspect": "9:16", "caption_font": None, "available": True,
+                        "ai_judge": False, "clip_directions": None, "ai_available": False}
     assert api.as_(world.outsider).get(f"/projects/{world.A.id}/snippet/settings").status_code == 404
     assert api.as_(world.owner).get(f"/projects/{uuid.uuid4()}/snippet/settings").status_code == 404
     assert api.as_(world.admin).get(f"/projects/{world.A.id}/snippet/settings").status_code == 200
