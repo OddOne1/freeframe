@@ -11,6 +11,13 @@ const nextConfig = {
   eslint: {
     ignoreDuringBuilds: true,
   },
+  // Browsers, Safari above all, also ask for these fixed names whatever the
+  // page links. They used to 404; now they get the same icon.
+  async rewrites() {
+    return ['/favicon.ico', '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png'].map(
+      (source) => ({ source, destination: '/site-icon.png' }),
+    )
+  },
   images: {
     remotePatterns: [
       {
