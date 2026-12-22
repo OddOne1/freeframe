@@ -557,6 +557,23 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
     }
   }
 
+  // Both throw on failure: the panel shows the server's message beside the control.
+  const handleNameVoice = async (voice: number, name: string | null) => {
+    if (!asset || !currentVersion) return
+    await api.put(
+      `/assets/${asset.id}/transcript/voices/${voice}?version_id=${currentVersion.id}`,
+      { name },
+    )
+    await mutateTranscript()
+  }
+  const handleRecogniseSpeakers = async () => {
+    if (!asset || !currentVersion) return
+    await api.post(
+      `/assets/${asset.id}/transcript/recognise-speakers?version_id=${currentVersion.id}`,
+    )
+    await mutateTranscript()
+  }
+
   const captionsUrl = resolveApiMediaUrl(transcript?.captions_url ?? null)
 
   // ── LUT preview + graded download ──
@@ -1531,6 +1548,8 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
           onSeek={(seconds) => seekTo(seconds, false)}
           onToggle={canEditStatus ? handleTranscriptionToggle : undefined}
           toggleBusy={transcriptionBusy}
+          onNameVoice={canEditStatus ? handleNameVoice : undefined}
+          onRecogniseSpeakers={canEditStatus ? handleRecogniseSpeakers : undefined}
         />
       ) : (
         <div data-testid="viewer-fields" className="viewer-fields flex-1 overflow-y-auto p-4">

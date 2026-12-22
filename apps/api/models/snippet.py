@@ -237,6 +237,40 @@ def media_file_is_hidden(db: Session, media_file_id) -> bool:
     )
 
 
+#: The stage names of an ordinary file's transcription start with this
+#: (tasks/transcribe_tasks.Profile); SocialSnippet's have no prefix.
+GENERAL_STAGE_PREFIX = "general:"
+
+
+def general_stage_clause(stage_column):
+    """SQL criterion: this snippet_jobs row belongs to an ordinary transcription."""
+    return stage_column.like(GENERAL_STAGE_PREFIX + "%")
+
+
+def general_transcript_clause(media_file_id_column):
+    """SQL criterion: the file's transcript was made outside SocialSnippet.
+
+    Every transcribed file has transcript segments, whether or not
+    SocialSnippet processed it. SocialSnippet's own reads leave these out, so
+    a file outside its source folder does not appear there merely because it
+    has a transcript. The two kinds of stage rows never coexist, so having
+    any of the ordinary kind settles it.
+    """
+    jobs = SnippetJob.__table__.alias("general_jobs")
+    return exists().where(
+        jobs.c.media_file_id == media_file_id_column, general_stage_clause(jobs.c.stage),
+    ).correlate_except(jobs)
+
+
+def has_general_transcript(db: Session, media_file_id) -> bool:
+    return (
+        db.query(SnippetJob.id)
+        .filter(SnippetJob.media_file_id == media_file_id, general_stage_clause(SnippetJob.stage))
+        .first()
+        is not None
+    )
+
+
 class AssetBound:
     """Mixin for the tables whose rows belong to one asset's media file.
 
@@ -429,6 +463,10 @@ class TranscriptSegment(AssetBound, Base):
         UUID(as_uuid=True), ForeignKey("snippet_speakers.id", ondelete="SET NULL"),
         nullable=True, index=True,
     )
+    #: Which voice of the file this is, 0-based, by first appearance. The same
+    #: number on two tracks is the same person. NULL: not recognised (yet).
+    #: Set whether or not anybody named the voice; the name is `speaker_id`.
+    voice_index: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     #: Order within (media_file_id, track_index).
     seq: Mapped[int] = mapped_column(Integer, nullable=False)
     start_ms: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -465,6 +503,7 @@ class TranscriptSegment(AssetBound, Base):
         CheckConstraint(
             "start_ms >= 0 AND end_ms >= start_ms", name="ck_transcript_segments_times"
         ),
+        CheckConstraint("voice_index >= 0", name="ck_transcript_segments_voice_index"),
         Index("ix_transcript_segments_search_vector", "search_vector", postgresql_using="gin"),
     )
 

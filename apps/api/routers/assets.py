@@ -16,7 +16,12 @@ from ..models.project import Project, ProjectMember, ProjectRole
 from ..models.share import AssetShare
 from ..models.activity import Mention, Notification, NotificationType, AssetView
 from ..models.vote import Vote
-from ..schemas.asset import TranscriptionToggle, TranscriptionToggleResponse, AssetResponse, AssetVersionResponse, AssetUpdate, StreamUrlResponse, MediaFileResponse, VoteToggleResponse, VoteRequest, TranscriptResponse, TranscriptSegment, CheckExistingRequest, CheckExistingResponse
+from ..models.snippet import (
+    SnippetSpeaker, TranscriptSegment as TranscriptSegmentRow, has_general_transcript,
+)
+from ..services import diarizer, snippet_admin, speaker_backfill
+from ..services.speaker_voices import voice_label
+from ..schemas.asset import TranscriptionToggle, TranscriptionToggleResponse, AssetResponse, AssetVersionResponse, AssetUpdate, StreamUrlResponse, MediaFileResponse, VoteToggleResponse, VoteRequest, TranscriptResponse, TranscriptSegment, TranscriptVoice, VoiceNameIn, CheckExistingRequest, CheckExistingResponse
 from ..schemas.notification import AssignmentUpdate
 from ..services.permissions import (
     require_project_role, require_asset_access, can_access_asset, is_public_project,
@@ -782,6 +787,69 @@ def get_project_zip_status(
     return _zip_status_payload(db, export)
 
 
+def _transcript_media(db: Session, asset_id: uuid.UUID, version_id: Optional[uuid.UUID]):
+    """(version, media_file) of the asked version, or of the newest; else 404."""
+    query = db.query(AssetVersion).filter(
+        AssetVersion.asset_id == asset_id, AssetVersion.deleted_at.is_(None),
+    )
+    if version_id:
+        query = query.filter(AssetVersion.id == version_id)
+    version = query.order_by(AssetVersion.version_number.desc()).first()
+    if not version:
+        raise HTTPException(status_code=404, detail="No version found")
+    media_file = db.query(MediaFile).filter(MediaFile.version_id == version.id).first()
+    if not media_file:
+        raise HTTPException(status_code=404, detail="Media file not found")
+    return version, media_file
+
+
+def _editable_transcript(db: Session, asset_id: uuid.UUID, version_id, user: User):
+    """(asset, version, media_file) for somebody who may change the transcript."""
+    asset = db.query(Asset).filter(Asset.id == asset_id, Asset.deleted_at.is_(None)).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    require_project_role(db, asset.project_id, user, ProjectRole.editor)
+    return (asset, *_transcript_media(db, asset_id, version_id))
+
+
+def _fill_from_segments(db: Session, asset: Asset, media_file: MediaFile,
+                        response: TranscriptResponse) -> bool:
+    """Segments, voices and names from the database. False when it has none:
+    a file transcribed before segments were stored for every file."""
+    rows = (
+        db.query(TranscriptSegmentRow)
+        .filter(TranscriptSegmentRow.media_file_id == media_file.id)
+        .order_by(TranscriptSegmentRow.start_ms, TranscriptSegmentRow.track_index,
+                  TranscriptSegmentRow.seq)
+        .all()
+    )
+    if not rows:
+        return False
+    names = dict(
+        db.query(SnippetSpeaker.id, SnippetSpeaker.name)
+        .filter(SnippetSpeaker.project_id == asset.project_id)
+        .all()
+    )
+    given: dict = {}
+    for row in rows:
+        if row.voice_index is not None:
+            given[row.voice_index] = given.get(row.voice_index) or names.get(row.speaker_id)
+    response.voices = [
+        TranscriptVoice(voice=v, name=given[v], label=given[v] or voice_label(v))
+        for v in sorted(given)
+    ]
+    response.segments = [
+        TranscriptSegment(
+            id=i, start=row.start_ms / 1000, end=row.end_ms / 1000, text=row.text_current.strip(),
+            voice=row.voice_index,
+            speaker=names.get(row.speaker_id) or voice_label(row.voice_index),
+        )
+        for i, row in enumerate(rows)
+    ]
+    response.text = " ".join(s.text for s in response.segments if s.text)
+    return True
+
+
 @router.get("/assets/{asset_id}/transcript", response_model=TranscriptResponse)
 def get_asset_transcript(
     asset_id: uuid.UUID,
@@ -837,7 +905,17 @@ def get_asset_transcript(
     if media_file.s3_key_captions:
         response.captions_url = proxy_url_for(media_file.s3_key_captions)
 
-    if media_file.s3_key_transcript:
+    stored = _fill_from_segments(db, asset, media_file, response)
+    member = get_project_member(db, asset.project_id, current_user.id)
+    if stored and member is not None and member.role in (ProjectRole.owner, ProjectRole.editor):
+        # The roster to pick from, for those who can name a voice. A viewer
+        # sees who speaks in this file, not everybody the project has named.
+        response.known_speakers = sorted(
+            (n for (n,) in db.query(SnippetSpeaker.name)
+             .filter(SnippetSpeaker.project_id == asset.project_id)),
+            key=str.lower,
+        )
+    if not stored and media_file.s3_key_transcript:
         try:
             s3 = get_s3_client()
             obj = s3.get_object(Bucket=settings.s3_bucket, Key=media_file.s3_key_transcript)
@@ -860,7 +938,70 @@ def get_asset_transcript(
                 media_file.s3_key_transcript, asset_id, exc_info=True,
             )
 
+    response.can_recognise_speakers = bool(
+        response.segments and not response.voices and asset.transcription_enabled
+        and diarizer.unavailable_reason() is None
+    )
     return response
+
+
+@router.put("/assets/{asset_id}/transcript/voices/{voice}", response_model=TranscriptVoice)
+def name_transcript_voice(
+    asset_id: uuid.UUID,
+    voice: int,
+    body: VoiceNameIn,
+    version_id: Optional[uuid.UUID] = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Say who a recognised voice is, for the whole file. Editor and up.
+
+    The name joins the project's speakers (the ones SocialSnippet uses); the
+    same name on two voices makes them one person. No name takes it away.
+    """
+    asset, _version, media_file = _editable_transcript(db, asset_id, version_id, current_user)
+    try:
+        speaker = None
+        if snippet_admin.clean_text(body.name):
+            speaker, _created = snippet_admin.find_or_create_speaker(
+                db, asset.project_id, body.name, created_by=current_user.id, label="name",
+            )
+    except snippet_admin.SnippetAdminError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    name = speaker.name if speaker is not None else None
+    if not snippet_admin.name_voice(db, media_file, voice, speaker):
+        db.rollback()
+        raise HTTPException(status_code=404, detail="This file has no such speaker")
+    db.commit()
+    if (snippet_admin.is_enabled(db, asset.project_id)
+            and not has_general_transcript(db, media_file.id)):
+        # Clip suggestions carry the speaker. Never raises; see its docstring.
+        from .snippet import _redetect
+        _redetect(db, media_file)
+    return TranscriptVoice(voice=voice, name=name, label=name or voice_label(voice))
+
+
+@router.post("/assets/{asset_id}/transcript/recognise-speakers", status_code=202)
+def recognise_transcript_speakers(
+    asset_id: uuid.UUID,
+    version_id: Optional[uuid.UUID] = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Add speakers to a transcript made before they were recognised. Editor and up.
+
+    Queues the file's transcription again: stages already done are kept, so a
+    SocialSnippet file only gets the missing speakers, while an ordinary file
+    from before is transcribed afresh (its words had no times).
+    """
+    asset, version, media_file = _editable_transcript(db, asset_id, version_id, current_user)
+    candidate = speaker_backfill.candidate_for(db, asset, version, media_file)
+    if not candidate.enqueue:
+        raise HTTPException(status_code=409, detail=candidate.reason)
+    from ..tasks.transcribe_tasks import transcribe_asset
+    snippet_admin.reprocess(db, [candidate], transcribe_asset.delay)
+    return {"queued": True}
 
 
 @router.post("/assets/{asset_id}/versions", response_model=InitiateUploadResponse)

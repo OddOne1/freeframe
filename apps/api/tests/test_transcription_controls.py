@@ -173,8 +173,8 @@ def test_progress_is_throttled_to_whole_percents():
     would be one commit each."""
     code = _code_only((API / "tasks" / "transcribe_tasks.py").read_text())
     # The declaration alone is not the throttle — the early return is.
-    assert 'last_pct["v"] == pct' in code
-    assert "return" in code[code.index('last_pct["v"] == pct'):][:80]
+    assert "self._last == pct" in code
+    assert "return" in code[code.index("self._last == pct"):][:80]
 
 
 def test_progress_has_its_own_column():

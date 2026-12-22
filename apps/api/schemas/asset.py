@@ -133,6 +133,23 @@ class TranscriptSegment(BaseModel):
     start: float
     end: float
     text: str
+    #: Which voice of the file, 0-based; null when voices were not recognised.
+    voice: Optional[int] = None
+    #: The person's name once somebody gave one, else "Speaker N".
+    speaker: Optional[str] = None
+
+
+class TranscriptVoice(BaseModel):
+    """One person heard in the file. `name` is null until somebody gives one."""
+    voice: int
+    name: Optional[str] = None
+    label: str
+
+
+class VoiceNameIn(BaseModel):
+    """Body of PUT /assets/{id}/transcript/voices/{voice}. Null or empty: unname."""
+    name: Optional[str] = None
+
 
 class TranscriptionToggle(BaseModel):
     """Body of PATCH /assets/{id}/transcription (§127)."""
@@ -173,6 +190,11 @@ class TranscriptResponse(BaseModel):
     captions_url: Optional[str] = None
     text: str = ""
     segments: list[TranscriptSegment] = []
+    voices: list[TranscriptVoice] = []
+    #: Names already used in the project, to pick from.
+    known_speakers: list[str] = []
+    #: A finished transcript from before voices, on a server that can add them.
+    can_recognise_speakers: bool = False
 
 class NotificationResponse(BaseModel):
     id: uuid.UUID

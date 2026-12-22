@@ -210,7 +210,8 @@ def _run_transcribe(db, asset, version):
     with patch.object(transcribe_tasks, "SessionLocal", return_value=db), \
          patch.object(transcribe_tasks, "get_s3_client", return_value=MagicMock()), \
          patch.object(transcribe_tasks, "_publish_event"), \
-         patch.object(transcribe_tasks, "_extract_audio",
+         patch.object(transcribe_tasks, "_snippet_settings_for", return_value=None), \
+         patch.object(transcribe_tasks, "_edited_segment_count",
                       side_effect=lambda *a, **k: db.poison_and_raise()), \
          patch.object(transcribe_tasks.transcribe_asset, "retry",
                       side_effect=RuntimeError("retry called")):

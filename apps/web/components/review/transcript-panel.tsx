@@ -4,6 +4,8 @@ import * as React from 'react'
 import { Loader2, FileText, AlertCircle } from 'lucide-react'
 import * as Switch from '@radix-ui/react-switch'
 import { cn, formatTime, languageLabel } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import { VoiceName } from '@/components/review/voice-name'
 import type { TranscriptResponse } from '@/types'
 
 interface TranscriptPanelProps {
@@ -16,6 +18,10 @@ interface TranscriptPanelProps {
   /** §127 — flip the per-file toggle. Omitted where the viewer cannot edit. */
   onToggle?: (enabled: boolean) => void
   toggleBusy?: boolean
+  /** Name a voice for the whole file. Omitted where the viewer cannot edit. */
+  onNameVoice?: (voice: number, name: string | null) => Promise<void>
+  /** Add speakers to a transcript that has none yet. Omitted likewise. */
+  onRecogniseSpeakers?: () => Promise<void>
 }
 
 /**
@@ -96,7 +102,11 @@ export function TranscriptPanel({
   onSeek,
   onToggle,
   toggleBusy,
+  onNameVoice,
+  onRecogniseSpeakers,
 }: TranscriptPanelProps) {
+  const [recogniseBusy, setRecogniseBusy] = React.useState(false)
+  const [recogniseError, setRecogniseError] = React.useState<string | null>(null)
   const status = transcript?.transcription_status
   const enabled = transcript?.transcription_enabled ?? true
   const running = status === 'processing'
@@ -207,9 +217,38 @@ export function TranscriptPanel({
     )
   }
 
+  const voices = new Map((transcript?.voices ?? []).map((v) => [v.voice, v]))
+
   return (
     <div className="flex-1 flex flex-col min-h-0">
       {header}
+      {onRecogniseSpeakers && transcript?.can_recognise_speakers && (
+        <div className="viewer-transcript-head flex shrink-0 items-center justify-between gap-3 border-b border-border/60 px-4 py-2">
+          <p className="min-w-0 text-xs text-text-tertiary" role={recogniseError ? 'alert' : undefined}>
+            {recogniseError ?? 'No speakers yet. Finding them runs the transcription again.'}
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className="shrink-0"
+            disabled={recogniseBusy}
+            onClick={async () => {
+              setRecogniseBusy(true)
+              setRecogniseError(null)
+              try {
+                await onRecogniseSpeakers()
+              } catch (e) {
+                setRecogniseError(e instanceof Error && e.message ? e.message : 'Could not start.')
+              } finally {
+                setRecogniseBusy(false)
+              }
+            }}
+          >
+            Find speakers
+          </Button>
+        </div>
+      )}
       {transcript?.language && (
         <div
           data-testid="transcript-language-row"
@@ -225,46 +264,58 @@ export function TranscriptPanel({
         data-testid="transcript-list"
         className="viewer-transcript-list flex-1 overflow-y-auto px-2 py-2"
       >
-        {segments.map((seg) => {
+        {segments.map((seg, i) => {
           const isActive = currentTime >= seg.start && currentTime < seg.end
+          const speaker = seg.speaker ?? null
+          // Named once, where the speaker changes, like a script.
+          const isNewSpeaker = speaker !== null && speaker !== (segments[i - 1]?.speaker ?? null)
+          const voice = seg.voice != null ? voices.get(seg.voice) : undefined
           return (
-            <button
-              key={seg.id}
-              data-testid="transcript-row"
-              data-active={isActive ? 'true' : 'false'}
-              onClick={() => onSeek(seg.start)}
-              className={cn(
-                // A transcript segment is a seek target; on a phone it has
-                // to be one a finger can hit.
-                //
-                // §228c item 4 — `viewer-transcript-row` is the hook the
-                // phone rule in globals.css takes this from 44px to 36.
-                // The class stays on the element at every width; the rule
-                // that reads it is inside `max-width: 767px`, so the
-                // drawer at `md`+ is pixel-identical.
-                'viewer-transcript-row flex w-full gap-2.5 rounded-md px-2 py-1.5 hover-none:min-h-11 text-left transition-colors',
-                isActive
-                  ? 'bg-bg-hover'
-                  : 'hover:bg-bg-hover/60',
+            <React.Fragment key={seg.id}>
+              {isNewSpeaker && (
+                <VoiceName
+                  voice={voice ?? { voice: -1, name: speaker, label: speaker }}
+                  knownSpeakers={transcript?.known_speakers ?? []}
+                  onName={voice ? onNameVoice : undefined}
+                />
               )}
-            >
-              <span
+              <button
+                data-testid="transcript-row"
+                data-active={isActive ? 'true' : 'false'}
+                onClick={() => onSeek(seg.start)}
                 className={cn(
-                  'shrink-0 pt-px font-mono text-[11px] tabular-nums',
-                  isActive ? 'text-accent' : 'text-text-tertiary',
+                  // A transcript segment is a seek target; on a phone it has
+                  // to be one a finger can hit.
+                  //
+                  // §228c item 4 — `viewer-transcript-row` is the hook the
+                  // phone rule in globals.css takes this from 44px to 36.
+                  // The class stays on the element at every width; the rule
+                  // that reads it is inside `max-width: 767px`, so the
+                  // drawer at `md`+ is pixel-identical.
+                  'viewer-transcript-row flex w-full gap-2.5 rounded-md px-2 py-1.5 hover-none:min-h-11 text-left transition-colors',
+                  isActive
+                    ? 'bg-bg-hover'
+                    : 'hover:bg-bg-hover/60',
                 )}
               >
-                {formatTime(seg.start)}
-              </span>
-              <span
-                className={cn(
-                  'text-[13px] leading-snug',
-                  isActive ? 'text-text-primary' : 'text-text-secondary',
-                )}
-              >
-                {seg.text}
-              </span>
-            </button>
+                <span
+                  className={cn(
+                    'shrink-0 pt-px font-mono text-[11px] tabular-nums',
+                    isActive ? 'text-accent' : 'text-text-tertiary',
+                  )}
+                >
+                  {formatTime(seg.start)}
+                </span>
+                <span
+                  className={cn(
+                    'text-[13px] leading-snug',
+                    isActive ? 'text-text-primary' : 'text-text-secondary',
+                  )}
+                >
+                  {seg.text}
+                </span>
+              </button>
+            </React.Fragment>
           )
         })}
       </div>

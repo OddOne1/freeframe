@@ -239,6 +239,7 @@ All environment variables are documented in [`.env.example`](../.env.example). K
 | `API_WORKERS` | Gunicorn worker processes | `4` |
 | `TRANSCODING_CONCURRENCY` | Parallel transcoding jobs | `2` |
 | `EMAIL_CONCURRENCY` | Parallel email jobs | `2` |
+| `SPEAKER_RECOGNITION` | Tell speakers apart in transcripts | `true` |
 
 ---
 

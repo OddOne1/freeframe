@@ -44,6 +44,7 @@ from sqlalchemy import exists, func, literal, or_, select, text, true, tuple_
 from ..models.asset import Asset, AssetType, AssetVersion, MediaFile
 from ..models.snippet import (
     Snippet, SnippetSpeaker, SnippetStatus, TranscriptSegment, TranscriptWord,
+    general_transcript_clause,
 )
 from .search import LIKE_ESCAPE, like_contains
 from .snippet_detect import MAX_INTERNAL_GAP_MS, build_sentences, join_words
@@ -520,6 +521,7 @@ def _moments(db, project_id, p: SearchParams, terms) -> tuple:
         .with_entities(seg.id, seg.media_file_id, seg.track_index, seg.seq,
                        seg.start_ms, seg.end_ms, seg.speaker_id, seg.text_current, ts_rank)
         .filter(seg.media_file_id.in_(project_media_files(project_id)),
+                ~general_transcript_clause(seg.media_file_id),
                 seg.search_vector.op("@@")(tsq))
     )
     if p.speaker_ids:
