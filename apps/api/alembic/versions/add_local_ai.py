@@ -5,7 +5,7 @@ picking is off until an owner turns it on) and the AI's one-line reason on a
 clip. Vectors are bytea: see models/ai.py for why this is not pgvector.
 
 Revision ID: add_local_ai
-Revises: add_project_invites
+Revises: add_clip_library
 """
 
 from alembic import op
@@ -15,7 +15,7 @@ from sqlalchemy.dialects import postgresql
 revision = "add_local_ai"
 # Re-point this if another migration merges first: `alembic heads` must
 # print exactly one head.
-down_revision = "add_project_invites"
+down_revision = "add_clip_library"
 branch_labels = None
 depends_on = None
 

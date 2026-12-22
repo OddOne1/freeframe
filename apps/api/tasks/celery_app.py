@@ -26,6 +26,7 @@ celery_app = Celery(
         "apps.api.tasks.upload_sweep_tasks",
         "apps.api.tasks.crc_tasks",
         "apps.api.tasks.snippet_export_tasks",
+        "apps.api.tasks.library_tasks",
         "apps.api.tasks.sync_tasks",
         "apps.api.tasks.ai_tasks",
     ],
@@ -233,6 +234,12 @@ celery_app.conf.update(
         "apps.api.tasks.snippet_export_tasks.*": {"queue": "transcoding"},
         "render_snippet_export": {"queue": "transcoding"},
         "sweep_snippet_exports": {"queue": "transcoding"},
+        # Clip library: the same ffmpeg-on-a-short-range profile, both forms.
+        "apps.api.tasks.library_tasks.*": {"queue": "transcoding"},
+        "render_library_clip": {"queue": "transcoding"},
+        "render_library_download": {"queue": "transcoding"},
+        "delete_library_objects": {"queue": "transcoding"},
+        "sweep_library_downloads": {"queue": "transcoding"},
         # Server-to-server backup: its own queue and worker (sync_worker,
         # concurrency 1) so a night-long push never holds a transcode slot.
         "apps.api.tasks.sync_tasks.*": {"queue": "sync"},
@@ -371,6 +378,13 @@ celery_app.conf.beat_schedule = {
     "sweep-snippet-exports": {
         "task": "sweep_snippet_exports",
         "schedule": crontab(minute="5"),
+        "options": {"expires": 3540},
+    },
+    # Clip library: rendered cuts older than services/library.DOWNLOAD_KEEP.
+    # Asking for the same cut again renders it again.
+    "sweep-library-downloads": {
+        "task": "sweep_library_downloads",
+        "schedule": crontab(minute="10"),
         "options": {"expires": 3540},
     },
     # Server-to-server backup (docs/server-sync.md). Every minute so a
