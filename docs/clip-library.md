@@ -28,8 +28,8 @@ worked on; the library is where the good ones go, sorted into lists, and what cl
 | Not in the project | no | no | no |
 | Client with a link | the link's lists only | no | no |
 
-A list is renamed or deleted by whoever made it (or a superadmin). A link is managed by whoever made it (or a
-superadmin).
+A list is renamed or deleted by whoever made it (or a superadmin). A link is managed by whoever made it, while
+they are still in the project (or by a superadmin).
 
 ## Security design of client links
 

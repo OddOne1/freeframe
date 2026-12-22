@@ -370,8 +370,11 @@ def get_download(download_id: uuid.UUID, db: Session = Depends(get_db),
 
 
 def _link(db: Session, link_id: uuid.UUID, user: User) -> LibraryLink:
+    """Its creator, while still in the project, or a superadmin."""
     row = db.query(LibraryLink).filter(LibraryLink.id == link_id).first()
-    if row is None or not _may_manage(row, user):
+    if row is None or not _may_manage(row, user) or not (
+        user.role == UserGlobalRole.superadmin or library.is_member(db, user, row.project_id)
+    ):
         raise _not_found("Link")
     return row
 

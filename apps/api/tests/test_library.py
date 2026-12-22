@@ -553,6 +553,20 @@ def test_the_maker_sees_what_the_client_did_and_nobody_else_does(db, world, api,
     assert len(api.as_(world.admin).get("/library/links", params=_in()).json()) == 1
 
 
+def test_taken_out_of_the_project_the_maker_loses_their_link(db, world, api, lib):
+    url = f"/library/links/{lib.link['id']}"
+    db.query(ProjectMember).filter(
+        ProjectMember.project_id == world.A.id, ProjectMember.user_id == world.editor.id,
+    ).update({"deleted_at": datetime.now(timezone.utc)})
+    db.commit()
+    editor = api.as_(world.editor)
+    assert editor.patch(url, json={"name": "still mine"}).status_code == 404
+    assert editor.get(f"{url}/activity").status_code == 404
+    assert editor.delete(url).status_code == 404
+    assert editor.get("/library/links", params=_in()).status_code == 404
+    assert api.as_(world.admin).get(f"{url}/activity").status_code == 200
+
+
 def test_a_satellite_neither_saves_nor_shares(db, world, api, lib):
     with patch("apps.api.routers.library.is_satellite", return_value=True), \
          patch("apps.api.services.sync_role.is_satellite", return_value=True):
