@@ -265,9 +265,26 @@ def hls_proxy(
             headers={"Cache-Control": "no-cache"},
         )
 
-    # Any other object: stream raw bytes through this container.
-    ext = posixpath.splitext(normalised)[1].lower()
-    content_type, cache_control = CONTENT_TYPE_MAP.get(ext, ("application/octet-stream", "no-cache"))
+    return stream_object(s3, s3_key, range_header, download)
+
+
+def stream_object(
+    s3,
+    s3_key: str,
+    range_header: str | None,
+    download: str | None = None,
+    cache_control: str | None = None,
+) -> StreamingResponse:
+    """One stored object as a range-capable response.
+
+    Does NO access check: the caller has already decided this key may be
+    served. Used by the token proxy above and by the clip library's client
+    routes, which check the link on every request instead of trusting a
+    token, and pass their own `cache_control` for that reason.
+    """
+    ext = posixpath.splitext(s3_key)[1].lower()
+    content_type, default_cache = CONTENT_TYPE_MAP.get(ext, ("application/octet-stream", "no-cache"))
+    cache_control = cache_control or default_cache
 
     byte_range = None
     if range_header:

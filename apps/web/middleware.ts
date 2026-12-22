@@ -3,7 +3,7 @@ import type { NextRequest } from 'next/server'
 import { safeNext } from '@/lib/safe-next'
 
 const PUBLIC_ROUTES = ['/login', '/setup']
-const PUBLIC_PREFIXES = ['/invite/', '/share/']
+const PUBLIC_PREFIXES = ['/invite/', '/share/', '/clips/']
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
 
