@@ -9,7 +9,7 @@ import { LabelledSwitch } from '@/components/snippets/snippet-ui'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
-  LINKS_KEY, LISTS_KEY, libraryApi, linkUrl, suggestPassword, type LibraryLink, type LinkActivity,
+  linksKey, listsKey, libraryApi, linkUrl, suggestPassword, type LibraryLink, type LinkActivity,
 } from '@/lib/library-api'
 import { formatClipTime } from '@/lib/snippet-timing'
 import { cn } from '@/lib/utils'
@@ -18,13 +18,17 @@ import { ListPicker } from './save-to-library'
 
 type View = { name: 'all' } | { name: 'new' } | { name: 'one'; id: string }
 
-export function LinksDialog({ startWith, onClose }: { startWith: string[]; onClose: () => void }) {
-  const { data: links, error } = useSWR(LINKS_KEY, libraryApi.links)
+export function LinksDialog({ projectId, startWith, onClose }: {
+  projectId: string
+  startWith: string[]
+  onClose: () => void
+}) {
+  const { data: links, error } = useSWR(linksKey(projectId), () => libraryApi.links(projectId))
   const { mutate } = useSWRConfig()
   const [view, setView] = React.useState<View>(startWith.length ? { name: 'new' } : { name: 'all' })
   /** Shown once: the server keeps only a hash. */
   const [fresh, setFresh] = React.useState<{ id: string; password: string } | null>(null)
-  const changed = () => Promise.all([mutate(LINKS_KEY), mutate(LISTS_KEY)])
+  const changed = () => Promise.all([mutate(linksKey(projectId)), mutate(listsKey(projectId))])
   const current = view.name === 'one' ? links?.find((l) => l.id === view.id) : undefined
 
   return (
@@ -46,13 +50,13 @@ export function LinksDialog({ startWith, onClose }: { startWith: string[]; onClo
           </Dialog.Title>
           <div className="mt-4">
             {view.name === 'new' ? (
-              <NewLink startWith={startWith} onMade={async (link, password) => {
+              <NewLink projectId={projectId} startWith={startWith} onMade={async (link, password) => {
                 setFresh({ id: link.id, password })
                 await changed()
                 setView({ name: 'one', id: link.id })
               }} />
             ) : current ? (
-              <OneLink key={current.id} link={current} password={fresh?.id === current.id ? fresh.password : null}
+              <OneLink key={current.id} projectId={projectId} link={current} password={fresh?.id === current.id ? fresh.password : null}
                 onPassword={(password) => setFresh({ id: current.id, password })} onChanged={changed}
                 onDeleted={async () => {
                   setView({ name: 'all' })
@@ -104,7 +108,8 @@ const localDay = (iso: string | null) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-function NewLink({ startWith, onMade }: {
+function NewLink({ projectId, startWith, onMade }: {
+  projectId: string
   startWith: string[]
   onMade: (link: LibraryLink, password: string) => Promise<void>
 }) {
@@ -124,7 +129,7 @@ function NewLink({ startWith, onMade }: {
     setError(null)
     try {
       const link = await libraryApi.createLink({
-        name: name.trim(), password, list_ids: lists, expires_at: endOfDay(day),
+        project_id: projectId, name: name.trim(), password, list_ids: lists, expires_at: endOfDay(day),
         allow_download: allowDownload, allow_trim: allowTrim,
       })
       await onMade(link, password)
@@ -137,7 +142,7 @@ function NewLink({ startWith, onMade }: {
   return (
     <form onSubmit={make} className="space-y-4">
       <Input label="Name (the client sees it)" value={name} onChange={(e) => setName(e.target.value)} required maxLength={120} />
-      <ListPicker value={lists} onChange={setLists} canCreate={false} />
+      <ListPicker projectId={projectId} value={lists} onChange={setLists} canCreate={false} />
       <label className="block space-y-1.5 text-sm font-medium text-text-secondary">
         Password
         <input value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} maxLength={72}
@@ -173,14 +178,15 @@ function Expiry({ day, onChange }: { day: string; onChange: (day: string) => voi
   )
 }
 
-function OneLink({ link, password, onPassword, onChanged, onDeleted }: {
+function OneLink({ projectId, link, password, onPassword, onChanged, onDeleted }: {
+  projectId: string
   link: LibraryLink
   password: string | null
   onPassword: (password: string) => void
   onChanged: () => Promise<unknown>
   onDeleted: () => Promise<void>
 }) {
-  const { data: activity } = useSWR(`${LINKS_KEY}/${link.id}/activity`, () => libraryApi.activity(link.id))
+  const { data: activity } = useSWR(`/library/links/${link.id}/activity`, () => libraryApi.activity(link.id))
   const [lists, setLists] = React.useState(() => link.lists.map((l) => l.id))
   const [copied, setCopied] = React.useState(false)
   const [confirming, setConfirming] = React.useState<'delete' | 'password' | null>(null)
@@ -249,7 +255,7 @@ function OneLink({ link, password, onPassword, onChanged, onDeleted }: {
       <LabelledSwitch label="Allow trimming" checked={link.allow_trim}
         onCheckedChange={(allow_trim) => void patch({ allow_trim })} />
       <Expiry day={localDay(link.expires_at)} onChange={(day) => void patch({ expires_at: endOfDay(day) })} />
-      <ListPicker value={lists} onChange={setLists} canCreate={false} />
+      <ListPicker projectId={projectId} value={lists} onChange={setLists} canCreate={false} />
       {!same && (
         <Button type="button" size="sm" disabled={!lists.length} onClick={() => void patch({ list_ids: lists })}>
           Save lists

@@ -135,16 +135,21 @@ export function clipQuery(p: ClipQuery): string {
 
 // ─── The team ────────────────────────────────────────────────────────────────
 
-export const LISTS_KEY = '/library/lists'
-export const LINKS_KEY = '/library/links'
+/** Every project has a library of its own; these also key the SWR cache. */
+export const listsKey = (projectId: string) => `/library/lists?project_id=${projectId}`
+export const linksKey = (projectId: string) => `/library/links?project_id=${projectId}`
 
 export const libraryApi = {
-  clips: (p: ClipQuery) => api.get<ClipPage<TeamClip>>(`/library/clips${clipQuery(p)}`),
-  lists: () => api.get<LibraryList[]>(LISTS_KEY),
-  createList: (name: string, kind: ListKind) => api.post<LibraryList>(LISTS_KEY, { name, kind }),
+  clips: (projectId: string, p: ClipQuery) => {
+    const qs = clipQuery(p)
+    return api.get<ClipPage<TeamClip>>(`/library/clips?project_id=${projectId}${qs && `&${qs.slice(1)}`}`)
+  },
+  lists: (projectId: string) => api.get<LibraryList[]>(listsKey(projectId)),
+  createList: (projectId: string, name: string, kind: ListKind) =>
+    api.post<LibraryList>('/library/lists', { project_id: projectId, name, kind }),
   patchList: (id: string, body: { name?: string; kind?: ListKind }) =>
-    api.patch<LibraryList>(`${LISTS_KEY}/${id}`, body),
-  deleteList: (id: string) => api.delete<void>(`${LISTS_KEY}/${id}`),
+    api.patch<LibraryList>(`/library/lists/${id}`, body),
+  deleteList: (id: string) => api.delete<void>(`/library/lists/${id}`),
   save: (body: {
     source_id: string
     start_ms: number
@@ -161,15 +166,16 @@ export const libraryApi = {
   deleteClip: (id: string) => api.delete<void>(`/library/clips/${id}`),
   cut: (id: string, body: CutRequest) => api.post<Cut>(`/library/clips/${id}/downloads`, body),
   getCut: (id: string) => api.get<Cut>(`/library/downloads/${id}`),
-  links: () => api.get<LibraryLink[]>(LINKS_KEY),
+  links: (projectId: string) => api.get<LibraryLink[]>(linksKey(projectId)),
   createLink: (body: {
+    project_id: string
     name: string
     password: string
     list_ids: string[]
     expires_at: string | null
     allow_download: boolean
     allow_trim: boolean
-  }) => api.post<LibraryLink>(LINKS_KEY, body),
+  }) => api.post<LibraryLink>('/library/links', body),
   patchLink: (
     id: string,
     body: Partial<{
@@ -181,9 +187,9 @@ export const libraryApi = {
       allow_download: boolean
       allow_trim: boolean
     }>,
-  ) => api.patch<LibraryLink>(`${LINKS_KEY}/${id}`, body),
-  deleteLink: (id: string) => api.delete<void>(`${LINKS_KEY}/${id}`),
-  activity: (id: string) => api.get<LinkActivity[]>(`${LINKS_KEY}/${id}/activity`),
+  ) => api.patch<LibraryLink>(`/library/links/${id}`, body),
+  deleteLink: (id: string) => api.delete<void>(`/library/links/${id}`),
+  activity: (id: string) => api.get<LinkActivity[]>(`/library/links/${id}/activity`),
 }
 
 /** The address a client opens. */

@@ -8,7 +8,8 @@ copies the words next to it. From then on the SocialSnippet clip it came from
 and the library clip do not affect each other, and nothing a client does can
 reach the team's clips: the client routes have no path to `snippets` at all.
 
-`project_id` is who may see it (members of that project); lists span projects.
+Every project has a library of its own: clips, lists and client links all carry
+`project_id`, members of that project may see them, and nothing crosses over.
 The FKs to the source are ON DELETE SET NULL, so a saved clip outlives its
 source, as an export does (models/snippet_export.py).
 """
@@ -62,6 +63,7 @@ class LibraryList(Base):
     __tablename__ = "library_lists"
 
     id: Mapped[uuid.UUID] = _pk()
+    project_id: Mapped[uuid.UUID] = _fk("projects.id", "CASCADE", index=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     kind: Mapped[str] = mapped_column(
         String(16), nullable=False, default="collection", server_default="collection"
@@ -133,17 +135,18 @@ class LibraryListClip(Base):
 
 
 class LibraryLink(Base):
-    """A password-protected client link to one or more lists.
+    """A password-protected client link to lists of one project.
 
-    What it shows is worked out on every request: ready clips of its lists,
-    from projects its creator may currently share from. So it can never show
-    more than its creator could, and with the creator's account gone it
-    shows nothing.
+    What it shows is worked out on every request: ready clips of its lists, as
+    long as its creator may still share from the project. So it can never show
+    more than its creator could, and with the creator's account gone it stops
+    working.
     """
 
     __tablename__ = "library_links"
 
     id: Mapped[uuid.UUID] = _pk()
+    project_id: Mapped[uuid.UUID] = _fk("projects.id", "CASCADE", index=True)
     token: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)

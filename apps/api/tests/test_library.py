@@ -17,6 +17,7 @@ import pytest
 from apps.api.models.library import (
     LibraryClip, LibraryDownload, LibraryLink, LibraryLinkActivity, LibraryListClip,
 )
+from apps.api.models.project import ProjectMember, ProjectRole
 from apps.api.models.snippet import Snippet
 from apps.api.models.user import UserStatus
 from apps.api.services import library, library_search
@@ -59,8 +60,22 @@ def lib(db, world, api):
     return o
 
 
-def _list(api, user, name="A list", kind="collection"):
-    r = api.as_(user).post("/library/lists", json={"name": name, "kind": kind})
+#: Project A's id, the library most tests work in.
+A = {}
+
+
+@pytest.fixture(autouse=True)
+def project_a(request):
+    if "world" in request.fixturenames:
+        A["id"] = str(request.getfixturevalue("world").A.id)
+
+
+def _in(project=None):
+    return {"project_id": str(project.id) if project else A["id"]}
+
+
+def _list(api, user, name="A list", kind="collection", project=None):
+    r = api.as_(user).post("/library/lists", json={**_in(project), "name": name, "kind": kind})
     assert r.status_code == 201, r.text
     return r.json()["id"]
 
@@ -79,9 +94,9 @@ def _ready(db, clip_id):
     return clip
 
 
-def _link(api, user, lists, status=201, **body):
+def _link(api, user, lists, status=201, project=None, **body):
     r = api.as_(user).post("/library/links", json={
-        "name": "For the client", "password": PASSWORD, "list_ids": lists, **body})
+        **_in(project), "name": "For the client", "password": PASSWORD, "list_ids": lists, **body})
     assert r.status_code == status, r.text
     return r.json()
 
@@ -220,46 +235,64 @@ def test_deleting_removes_only_that_clips_folder(db, world, api, lib, sent):
 # ═══ Who sees what in the team ═════════════════════════════════════════════
 
 
-def test_the_library_spans_projects_but_shows_only_your_own(db, world, api, lib):
+def test_each_project_has_a_library_of_its_own(db, world, api, lib):
     other = _save(api, world.outsider, world.B1.id)
     _ready(db, other)
 
-    def seen(user):
-        return {c["id"] for c in api.as_(user).get("/library/clips").json()["items"]}
+    def seen(user, project=None):
+        r = api.as_(user).get("/library/clips", params=_in(project))
+        return {c["id"] for c in r.json()["items"]} if r.status_code == 200 else r.status_code
 
     assert seen(world.viewer) == {lib.clip}
-    assert seen(world.outsider) == {other}
-    assert seen(world.admin) == set()
+    assert seen(world.outsider, world.B) == {other}
+    assert seen(world.outsider) == 404 and seen(world.viewer, world.B) == 404
+    assert seen(world.admin) == 404
+    assert api.as_(world.editor).get("/library/clips").status_code == 422
     assert api.as_(world.outsider).patch(f"/library/clips/{lib.clip}", json={"title": "x"}).status_code == 404
     assert api.as_(world.outsider).post(f"/library/clips/{lib.clip}/downloads", json={
         "start_ms": 0, "end_ms": 5000}).status_code == 404
 
 
-def test_a_list_is_known_to_its_maker_and_to_whoever_can_see_a_clip_in_it(db, world, api, lib):
+def test_lists_belong_to_one_project(db, world, api, lib):
     empty = _list(api, world.editor, "Secret client")
 
-    def names(user):
-        return [x["name"] for x in api.as_(user).get("/library/lists").json()]
+    def names(user, project=None):
+        r = api.as_(user).get("/library/lists", params=_in(project))
+        return [x["name"] for x in r.json()] if r.status_code == 200 else r.status_code
 
-    assert names(world.editor) == ["Anna Example", "Secret client"]
-    assert names(world.viewer) == ["Anna Example"]
-    assert names(world.outsider) == []
+    assert names(world.editor) == names(world.viewer) == ["Anna Example", "Secret client"]
+    assert names(world.outsider) == 404 and names(world.outsider, world.B) == []
     assert api.as_(world.viewer).delete(f"/library/lists/{lib.list}").status_code == 403
-    assert api.as_(world.viewer).delete(f"/library/lists/{empty}").status_code == 404
-    [shared, private] = api.as_(world.editor).get("/library/lists").json()
+    assert api.as_(world.viewer).delete(f"/library/lists/{empty}").status_code == 403
+    assert api.as_(world.outsider).delete(f"/library/lists/{empty}").status_code == 404
+    for user, status in ((world.viewer, 403), (world.outsider, 404)):
+        r = api.as_(user).post("/library/lists", json={**_in(), "name": "x"})
+        assert r.status_code == status
+    [shared, private] = api.as_(world.editor).get("/library/lists", params=_in()).json()
     assert shared["shared"] and shared["clip_count"] == 1 and not private["shared"]
 
 
-def test_changing_a_clips_lists_leaves_alone_the_ones_you_cannot_see(db, world, api, lib):
-    hidden = _list(api, world.owner, "Owner's own")
-    db.add(LibraryListClip(list_id=uuid.UUID(hidden), clip_id=uuid.UUID(lib.clip)))
-    outsiders = _list(api, world.outsider, "Not yours")
+def test_nothing_of_another_project_gets_into_a_library_or_a_link(db, world, api, lib):
+    # Somebody who is an editor in both projects.
+    db.add(ProjectMember(project_id=world.B.id, user_id=world.editor.id, role=ProjectRole.editor))
     db.commit()
-    # In it now, so the editor can see it. A list of somebody else's cannot be named.
-    r = api.as_(world.editor).patch(f"/library/clips/{lib.clip}", json={"list_ids": [outsiders]})
+    theirs = _list(api, world.editor, "Other project", project=world.B)
+    r = api.as_(world.editor).patch(f"/library/clips/{lib.clip}", json={"list_ids": [theirs]})
     assert r.status_code == 404
-    r = api.as_(world.editor).patch(f"/library/clips/{lib.clip}", json={"list_ids": [hidden]})
-    assert [e["id"] for e in r.json()["lists"]] == [hidden]
+    _save(api, world.editor, world.D1.id, status=404, list_ids=[theirs])
+    _link(api, world.editor, [theirs], status=404)
+    _link(api, world.editor, [lib.list], status=404, project=world.B)
+    r = api.as_(world.editor).patch(f"/library/links/{lib.link['id']}",
+                                    json={"list_ids": [lib.list, theirs]})
+    assert r.status_code == 404
+
+    # Even if the rows somehow said otherwise, a link shows its own project only.
+    foreign = _save(api, world.editor, world.B1.id)
+    _ready(db, foreign)
+    db.add(LibraryListClip(list_id=uuid.UUID(lib.list), clip_id=uuid.UUID(foreign)))
+    db.commit()
+    assert lib.client.unlock().status_code == 200
+    assert [c["id"] for c in lib.client.clips()["items"]] == [lib.clip]
 
 
 # ═══ Client links ══════════════════════════════════════════════════════════
@@ -353,27 +386,15 @@ def test_a_client_sees_only_the_links_lists(db, world, api, lib):
 
 
 def test_a_link_never_shows_more_than_its_maker_may_share(db, world, api, lib):
-    """Somebody else's project's clip in a shared list stays out of the link."""
-    from apps.api.models.project import ProjectMember, ProjectRole
-
-    other = _save(api, world.outsider, world.B1.id)
-    _ready(db, other)
-    db.add(LibraryListClip(list_id=uuid.UUID(lib.list), clip_id=uuid.UUID(other)))
-    db.commit()
+    """Demoted or removed, the maker's link empties."""
     lib.client.unlock()
+    member = db.query(ProjectMember).filter(
+        ProjectMember.project_id == world.A.id, ProjectMember.user_id == world.editor.id).one()
     assert lib.client.clips()["total"] == 1
-
-    member = ProjectMember(project_id=world.B.id, user_id=world.editor.id, role=ProjectRole.viewer)
-    db.add(member)
+    member.role = ProjectRole.viewer  # may watch it, may not share it
     db.commit()
-    assert lib.client.clips()["total"] == 1  # may watch it, may not share it
-    member.role = ProjectRole.editor
-    db.commit()
-    assert lib.client.clips()["total"] == 2
-
-    # And the other way: taken out of the project, the maker's link empties.
-    db.query(ProjectMember).filter(
-        ProjectMember.user_id == world.editor.id).update({"deleted_at": datetime.now(timezone.utc)})
+    assert lib.client.clips()["total"] == 0
+    member.role, member.deleted_at = ProjectRole.editor, datetime.now(timezone.utc)
     db.commit()
     assert lib.client.clips()["total"] == 0
 
@@ -527,8 +548,9 @@ def test_the_maker_sees_what_the_client_did_and_nobody_else_does(db, world, api,
     for user in (world.viewer, world.owner):
         assert api.as_(user).get(f"{url}/activity").status_code == 404
         assert api.as_(user).delete(url).status_code == 404
-        assert api.as_(user).get("/library/links").json() == []
-    assert len(api.as_(world.admin).get("/library/links").json()) == 1
+        r = api.as_(user).get("/library/links", params=_in())
+        assert r.json() == []
+    assert len(api.as_(world.admin).get("/library/links", params=_in()).json()) == 1
 
 
 def test_a_satellite_neither_saves_nor_shares(db, world, api, lib):
@@ -603,7 +625,7 @@ def test_the_ai_is_warmed_with_the_very_text_it_is_later_asked_about(db, world, 
             if change:
                 r = api.as_(world.editor).patch(f"/library/clips/{clip_id}", json=change)
                 assert r.status_code == 200
-            api.as_(world.editor).get("/library/clips", params={"q": "power"})
+            api.as_(world.editor).get("/library/clips", params={**_in(), "q": "power"})
             assert ranked[-1] == warmed[-1]
         assert len(warmed) == 2 and warmed[0] != warmed[1]
 
@@ -615,7 +637,7 @@ def test_search_filters_and_facets_over_http(db, world, api, lib):
     for clip_id, day in ((lib.clip, 1), (second, 2)):
         db.get(LibraryClip, uuid.UUID(clip_id)).created_at = datetime(2026, 1, day, tzinfo=timezone.utc)
     db.commit()
-    get = lambda **p: api.as_(world.viewer).get("/library/clips", params=p).json()  # noqa: E731
+    get = lambda **p: api.as_(world.viewer).get("/library/clips", params={**_in(), **p}).json()  # noqa: E731
     page = get(q="river")
     assert [(i["id"], i["match"]) for i in page["items"]] == [(lib.clip, "exact"), (second, "close")]
     assert get(topic="climate")["total"] == 1 and get(list_id=lib.list)["total"] == 1

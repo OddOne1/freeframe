@@ -7,7 +7,7 @@ import { BookmarkPlus, Check, X } from 'lucide-react'
 import useSWR, { useSWRConfig } from 'swr'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { LISTS_KEY, libraryApi, type ListKind } from '@/lib/library-api'
+import { listsKey, libraryApi, type ListKind } from '@/lib/library-api'
 import { cn } from '@/lib/utils'
 import { CLOSE_CLASS, DIALOG_CLASS, errorText, OVERLAY_CLASS } from './clip-dialog'
 
@@ -22,6 +22,7 @@ const SELECT =
   'h-9 hover-none:h-11 rounded-md border border-border bg-bg-secondary px-2 text-sm text-text-primary focus:outline-none focus:ring-1 focus:ring-border-focus'
 
 export function SaveToLibrary({
+  projectId,
   sourceId,
   title,
   range,
@@ -29,6 +30,7 @@ export function SaveToLibrary({
   className,
   iconClassName,
 }: {
+  projectId: string
   sourceId: string
   title: string
   /** The in/out on screen, saved or not, as for an export. */
@@ -53,6 +55,7 @@ export function SaveToLibrary({
       </button>
       {open && (
         <SaveDialog
+          projectId={projectId}
           sourceId={sourceId}
           title={title}
           range={range}
@@ -68,12 +71,14 @@ export function SaveToLibrary({
 }
 
 function SaveDialog({
+  projectId,
   sourceId,
   title: initialTitle,
   range,
   onClose,
   onSaved,
 }: {
+  projectId: string
   sourceId: string
   title: string
   range: { start_ms: number; end_ms: number }
@@ -122,7 +127,7 @@ function SaveDialog({
           <form onSubmit={save} className="mt-4 space-y-4">
             <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={255}
               placeholder="First words of the clip" />
-            <ListPicker value={chosen} onChange={setChosen} />
+            <ListPicker projectId={projectId} value={chosen} onChange={setChosen} />
             <label className="block space-y-1.5 text-sm text-text-secondary">
               <span className="block font-medium">Extra room for trimming</span>
               <select value={room} onChange={(e) => setRoom(Number(e.target.value))} className={cn(SELECT, 'w-full')}>
@@ -154,15 +159,17 @@ function SaveDialog({
 
 /** Tick lists, or make a new one. Used wherever a clip or link names lists. */
 export function ListPicker({
+  projectId,
   value,
   onChange,
   canCreate = true,
 }: {
+  projectId: string
   value: string[]
   onChange: (ids: string[]) => void
   canCreate?: boolean
 }) {
-  const { data: lists } = useSWR(LISTS_KEY, libraryApi.lists)
+  const { data: lists } = useSWR(listsKey(projectId), () => libraryApi.lists(projectId))
   const { mutate } = useSWRConfig()
   const [name, setName] = React.useState('')
   const [kind, setKind] = React.useState<ListKind>('person')
@@ -172,8 +179,8 @@ export function ListPicker({
     if (!name.trim()) return
     setError(null)
     try {
-      const made = await libraryApi.createList(name.trim(), kind)
-      await mutate(LISTS_KEY)
+      const made = await libraryApi.createList(projectId, name.trim(), kind)
+      await mutate(listsKey(projectId))
       onChange([...value, made.id])
       setName('')
     } catch (err) {

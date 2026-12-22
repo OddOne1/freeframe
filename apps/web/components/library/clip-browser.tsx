@@ -40,7 +40,6 @@ export interface ClipBrowserProps<C extends BaseClip> {
   onOpen: (clip: C) => void
   /** Chosen outside (the team's sidebar); undefined shows a list filter here. */
   listId?: string | null
-  onError?: (err: unknown) => void
   empty: { title: string; description: string }
 }
 
@@ -49,7 +48,7 @@ export interface ClipBrowserHandle {
 }
 
 function ClipBrowserInner<C extends BaseClip>(
-  { scope, load, onOpen, listId, onError, empty }: ClipBrowserProps<C>,
+  { scope, load, onOpen, listId, empty }: ClipBrowserProps<C>,
   ref: React.ForwardedRef<ClipBrowserHandle>,
 ) {
   const [text, setText] = React.useState('')
@@ -69,7 +68,6 @@ function ClipBrowserInner<C extends BaseClip>(
     {
       keepPreviousData: true,
       shouldRetryOnError: false,
-      onError,
       // A clip being saved turns ready by itself.
       refreshInterval: (pages) =>
         pages?.some((p) => p.items.some((c) => (c as Partial<TeamClip>).status === 'rendering')) ? 3000 : 0,

@@ -1,9 +1,10 @@
 """The clip library, for the team (docs/clip-library.md).
 
-Reading needs membership of the clip's project (any role); saving, editing
-and deleting a clip needs editor and up there. A clip or list the caller may
-not see answers 404. Lists are managed by whoever made them, client links
-only by their creator; a superadmin may do both.
+Each project has its own library. Reading needs membership of the project (any
+role); saving, editing, deleting, and making lists and links need editor and
+up there. Anything the caller may not see answers 404. Lists are managed by
+whoever made them, client links only by their creator; a superadmin may do
+both.
 """
 import uuid
 from datetime import datetime, timezone
@@ -53,6 +54,13 @@ def _refuse(message) -> HTTPException:
     return HTTPException(status_code=422, detail=str(message))
 
 
+def _require_project(db: Session, project_id: uuid.UUID, user: User, *, edit: bool = False) -> None:
+    if not library.is_member(db, user, project_id):
+        raise _not_found("Project")
+    if edit and not library.may_edit(db, user, project_id):
+        raise HTTPException(status_code=403, detail="You need to be an editor in this project")
+
+
 # ── Lists ──────────────────────────────────────────────────────────────────
 
 
@@ -69,11 +77,12 @@ def _managed_list(db: Session, list_id: uuid.UUID, user: User) -> LibraryList:
     return row
 
 
-def _require_lists(db: Session, list_ids, user: User) -> list:
-    """The ids, once each, all of lists the caller can see."""
+def _require_lists(db: Session, list_ids, user: User, project_id: uuid.UUID) -> list:
+    """The ids, once each, all of them lists of this project the caller can see."""
     wanted = list(dict.fromkeys(list_ids))
     if wanted:
-        known = {r.id for r in library.visible_lists(db, user).filter(LibraryList.id.in_(wanted))}
+        known = {r.id for r in library.visible_lists(db, user).filter(
+            LibraryList.project_id == project_id, LibraryList.id.in_(wanted))}
         if set(wanted) - known:
             raise _not_found("List")
     return wanted
@@ -100,15 +109,19 @@ def _lists_out(db: Session, rows, user: User) -> list:
 
 
 @router.get("/lists", response_model=list[ListOut])
-def get_lists(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    rows = library.visible_lists(db, current_user).all()
+def get_lists(project_id: uuid.UUID, db: Session = Depends(get_db),
+              current_user: User = Depends(get_current_user)):
+    _require_project(db, project_id, current_user)
+    rows = library.visible_lists(db, current_user).filter(LibraryList.project_id == project_id).all()
     return _lists_out(db, sorted(rows, key=lambda r: r.name.casefold()), current_user)
 
 
 @router.post("/lists", response_model=ListOut, status_code=201)
 def create_list(body: ListIn, db: Session = Depends(get_db),
                 current_user: User = Depends(get_current_user)):
-    row = LibraryList(name=body.name, kind=body.kind, created_by=current_user.id)
+    _require_project(db, body.project_id, current_user, edit=True)
+    row = LibraryList(project_id=body.project_id, name=body.name, kind=body.kind,
+                      created_by=current_user.id)
     db.add(row)
     db.commit()
     return _lists_out(db, [row], current_user)[0]
@@ -171,15 +184,13 @@ def _one_out(db: Session, clip: LibraryClip, user: User) -> ClipOut:
 
 
 def _put_in_lists(db: Session, clip: LibraryClip, list_ids, user: User) -> None:
-    """Exactly these of the lists the caller can see. A list they cannot see
-    is left alone: they cannot know they would be taking the clip out of it."""
-    visible = {r.id for r in library.visible_lists(db, user)}
+    """Exactly these lists. All of them are of the clip's project."""
     current = {
         r.list_id: r for r in
         db.query(LibraryListClip).filter(LibraryListClip.clip_id == clip.id).all()
     }
     for list_id, row in current.items():
-        if list_id in visible and list_id not in list_ids:
+        if list_id not in list_ids:
             db.delete(row)
     for list_id in list_ids:
         if list_id not in current:
@@ -188,6 +199,7 @@ def _put_in_lists(db: Session, clip: LibraryClip, list_ids, user: User) -> None:
 
 @router.get("/clips", response_model=ClipsOut)
 def get_clips(
+    project_id: uuid.UUID,
     q: str = Query(default="", max_length=200),
     list_id: Optional[uuid.UUID] = None,
     speaker: Optional[str] = Query(default=None, max_length=255),
@@ -198,8 +210,9 @@ def get_clips(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _require_project(db, project_id, current_user)
     result = library.browse(
-        db, library.visible_clips(db, current_user),
+        db, library.visible_clips(db, current_user).filter(LibraryClip.project_id == project_id),
         only_lists=library.visible_lists(db, current_user).with_entities(LibraryList.id),
         q=q, list_id=list_id, speaker=speaker, topic=topic, sort=sort, page=page, page_size=page_size,
     )
@@ -237,7 +250,7 @@ def save_clip(body: SaveIn, db: Session = Depends(get_db),
             start, end, body.extra_ms, _duration_ms(media_file.duration_seconds))
     except ExportError as exc:
         raise _refuse(exc) from None
-    list_ids = _require_lists(db, body.list_ids, current_user)
+    list_ids = _require_lists(db, body.list_ids, current_user, asset.project_id)
 
     transcript = library.spoken_words(db, media_file.id, source_start, source_end)
     title = clean_text(body.title) or (snippet.title if snippet else None) or transcript[:80].strip()
@@ -283,7 +296,8 @@ def patch_clip(clip_id: uuid.UUID, body: ClipPatch, db: Session = Depends(get_db
             raise _refuse(exc) from None
         clip.in_ms, clip.out_ms = in_ms, out_ms
     if body.list_ids is not None:
-        _put_in_lists(db, clip, _require_lists(db, body.list_ids, current_user), current_user)
+        _put_in_lists(
+            db, clip, _require_lists(db, body.list_ids, current_user, clip.project_id), current_user)
     db.commit()
     db.refresh(clip)
     if body.title is not None or body.topics is not None:
@@ -380,9 +394,11 @@ def _link_out(db: Session, link: LibraryLink) -> LinkOut:
 
 
 @router.get("/links", response_model=list[LinkOut])
-def get_links(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    rows = db.query(LibraryLink)
+def get_links(project_id: uuid.UUID, db: Session = Depends(get_db),
+              current_user: User = Depends(get_current_user)):
+    rows = db.query(LibraryLink).filter(LibraryLink.project_id == project_id)
     if current_user.role != UserGlobalRole.superadmin:
+        _require_project(db, project_id, current_user)
         rows = rows.filter(LibraryLink.created_by == current_user.id)
     return [_link_out(db, r) for r in rows.order_by(LibraryLink.created_at.desc()).all()]
 
@@ -392,9 +408,10 @@ def create_link(body: LinkIn, db: Session = Depends(get_db),
                 current_user: User = Depends(get_current_user)):
     """The password is stored only as a hash, so it cannot be shown again."""
     refuse_sharing_on_satellite(db)
-    list_ids = _require_lists(db, body.list_ids, current_user)
+    _require_project(db, body.project_id, current_user, edit=True)
+    list_ids = _require_lists(db, body.list_ids, current_user, body.project_id)
     link = LibraryLink(
-        token=library.new_token(), name=body.name, password_hash=hash_password(body.password),
+        project_id=body.project_id, token=library.new_token(), name=body.name, password_hash=hash_password(body.password),
         expires_at=body.expires_at, allow_download=body.allow_download, allow_trim=body.allow_trim,
         created_by=current_user.id, session_version=1, is_enabled=True,
     )
@@ -429,7 +446,7 @@ def patch_link(link_id: uuid.UUID, body: LinkPatch, db: Session = Depends(get_db
         had = {r.list_id for r in db.query(LibraryLinkList).filter(LibraryLinkList.link_id == link.id)}
         wanted = set(body.list_ids)
         # What it already shows may stay even if this person lost sight of it.
-        _require_lists(db, wanted - had, current_user)
+        _require_lists(db, wanted - had, current_user, link.project_id)
         db.query(LibraryLinkList).filter(
             LibraryLinkList.link_id == link.id, LibraryLinkList.list_id.in_(had - wanted)
         ).delete(synchronize_session=False)

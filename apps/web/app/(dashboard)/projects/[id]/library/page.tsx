@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { useParams, usePathname } from 'next/navigation'
 import { Link2, Pencil, Plus, Trash2 } from 'lucide-react'
 import useSWR from 'swr'
 import {
@@ -13,13 +14,32 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
 import { usePageTitle } from '@/hooks/use-page-title'
-import { LISTS_KEY, libraryApi, type LibraryList, type ListKind, type TeamClip } from '@/lib/library-api'
+import { listsKey, libraryApi, type LibraryList, type ListKind, type TeamClip } from '@/lib/library-api'
+import { api } from '@/lib/api'
 import type { InOut } from '@/lib/snippet-timing'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
+import { useBreadcrumbStore } from '@/stores/breadcrumb-store'
+import type { Project, ProjectMember } from '@/types'
 
 export default function LibraryPage() {
   usePageTitle('Clip library')
-  const { data: lists, mutate: reloadLists } = useSWR(LISTS_KEY, libraryApi.lists)
+  const { id: projectId } = useParams<{ id: string }>()
+  const { data: lists, mutate: reloadLists } = useSWR(listsKey(projectId), () => libraryApi.lists(projectId))
+  const { data: project } = useSWR<Project>(`/projects/${projectId}`, () => api.get<Project>(`/projects/${projectId}`))
+  const { data: members } = useSWR<ProjectMember[]>(`/projects/${projectId}/members`, () =>
+    api.get<ProjectMember[]>(`/projects/${projectId}/members`))
+  const { user } = useAuthStore()
+  const role = members?.find((m) => m.user_id === user?.id)?.role
+  // The server refuses the others anyway; this only hides what would fail.
+  const canEdit = role === 'owner' || role === 'admin' || role === 'editor'
+  const setLabel = useBreadcrumbStore((s) => s.setLabel)
+  const pathname = usePathname()
+  React.useEffect(() => {
+    if (project?.name) setLabel(pathname, projectId, project.name)
+    setLabel(pathname, 'library', 'Clip library')
+  }, [project?.name, projectId, pathname, setLabel])
+  React.useEffect(() => () => useBreadcrumbStore.getState().clear(pathname), [pathname])
   const [listId, setListId] = React.useState<string | null>(null)
   const [open, setOpen] = React.useState<TeamClip | null>(null)
   const [renaming, setRenaming] = React.useState(false)
@@ -54,10 +74,12 @@ export default function LibraryPage() {
             </section>
           )
         })}
-        <NewList onMade={async (made) => {
-          await reloadLists()
-          show(made.id)
-        }} />
+        {canEdit && (
+          <NewList projectId={projectId} onMade={async (made) => {
+            await reloadLists()
+            show(made.id)
+          }} />
+        )}
       </nav>
 
       <div className="min-w-0 flex-1 space-y-5">
@@ -80,14 +102,16 @@ export default function LibraryPage() {
               <Trash2 className="h-3.5 w-3.5" /> Delete list
             </Button>
           )}
-          <Button size="sm" variant="secondary" onClick={() => setLinks(list ? [list.id] : [])}>
-            <Link2 className="h-3.5 w-3.5" /> {list ? 'Share with a client' : 'Client links'}
-          </Button>
+          {canEdit && (
+            <Button size="sm" variant="secondary" onClick={() => setLinks(list ? [list.id] : [])}>
+              <Link2 className="h-3.5 w-3.5" /> {list ? 'Share with a client' : 'Client links'}
+            </Button>
+          )}
         </header>
         <ClipBrowser<TeamClip>
           ref={browser}
-          scope="team"
-          load={libraryApi.clips}
+          scope={`team:${projectId}`}
+          load={(q) => libraryApi.clips(projectId, q)}
           listId={listId}
           onOpen={setOpen}
           empty={list
@@ -102,7 +126,7 @@ export default function LibraryPage() {
           reload()
         }} />
       )}
-      {links && <LinksDialog startWith={links} onClose={() => setLinks(null)} />}
+      {links && <LinksDialog projectId={projectId} startWith={links} onClose={() => setLinks(null)} />}
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(o) => !o && setDeleting(null)}
@@ -163,7 +187,10 @@ function RenameList({ list, onDone }: { list: LibraryList; onDone: () => void })
   )
 }
 
-function NewList({ onMade }: { onMade: (l: LibraryList) => Promise<void> }) {
+function NewList({ projectId, onMade }: {
+  projectId: string
+  onMade: (l: LibraryList) => Promise<void>
+}) {
   const [open, setOpen] = React.useState(false)
   const [name, setName] = React.useState('')
   const [kind, setKind] = React.useState<ListKind>('person')
@@ -180,7 +207,7 @@ function NewList({ onMade }: { onMade: (l: LibraryList) => Promise<void> }) {
       e.preventDefault()
       setError(null)
       try {
-        await onMade(await libraryApi.createList(name.trim(), kind))
+        await onMade(await libraryApi.createList(projectId, name.trim(), kind))
         setName('')
         setOpen(false)
       } catch (err) {
@@ -241,7 +268,7 @@ function TeamClipDialog({ clip, onClose, onChanged }: {
       cuts={{ start: (body) => libraryApi.cut(clip.id, body), poll: libraryApi.getCut }}
     >
       <p className="text-xs text-text-tertiary">
-        From {clip.source_name} in {clip.project_name}
+        From {clip.source_name}
         {!clip.source_available && '. The original has been deleted; this copy is kept.'}
       </p>
       {clip.status === 'failed' && (
@@ -251,7 +278,7 @@ function TeamClipDialog({ clip, onClose, onChanged }: {
         <div className="space-y-3 border-t border-border pt-3">
           <Input label="Title" value={title} maxLength={255} onChange={(e) => setTitle(e.target.value)} />
           <Input label="Topics, separated by commas" value={topics} onChange={(e) => setTopics(e.target.value)} />
-          <ListPicker value={lists} onChange={setLists} />
+          <ListPicker projectId={clip.project_id} value={lists} onChange={setLists} />
           {error && <p role="alert" className="text-sm text-status-error">{error}</p>}
           <div className="flex flex-wrap gap-2">
             <Button size="sm" disabled={!dirty || !title.trim()} loading={busy} onClick={() => void act(() =>

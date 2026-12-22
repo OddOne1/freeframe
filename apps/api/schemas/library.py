@@ -19,6 +19,7 @@ Password = Annotated[str, StringConstraints(min_length=PASSWORD_MIN, max_length=
 
 
 class ListIn(BaseModel):
+    project_id: uuid.UUID
     name: Name
     kind: ListKind = "collection"
 
@@ -125,6 +126,7 @@ class ClipsOut(BaseModel):
 
 
 class LinkIn(BaseModel):
+    project_id: uuid.UUID
     name: Name
     password: Password
     list_ids: list[uuid.UUID] = Field(min_length=1, max_length=50)

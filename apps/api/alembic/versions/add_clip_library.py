@@ -44,6 +44,7 @@ def upgrade() -> None:
     op.create_table(
         "library_lists",
         _id(),
+        _fk("project_id", "projects.id", "CASCADE"),
         sa.Column("name", sa.String(120), nullable=False),
         sa.Column("kind", sa.String(16), nullable=False, server_default="collection"),
         _fk("created_by", "users.id", "SET NULL"),
@@ -52,6 +53,7 @@ def upgrade() -> None:
             "kind IN ('person', 'event', 'topic', 'collection')", name="ck_library_lists_kind"
         ),
     )
+    op.create_index("ix_library_lists_project_id", "library_lists", ["project_id"])
     op.create_index("ix_library_lists_created_by", "library_lists", ["created_by"])
 
     op.create_table(
@@ -104,6 +106,7 @@ def upgrade() -> None:
     op.create_table(
         "library_links",
         _id(),
+        _fk("project_id", "projects.id", "CASCADE"),
         sa.Column("token", sa.String(64), nullable=False, unique=True),
         sa.Column("name", sa.String(120), nullable=False),
         sa.Column("password_hash", sa.String(255), nullable=False),
@@ -116,6 +119,7 @@ def upgrade() -> None:
         _ts("created_at"),
         sa.Column("last_opened_at", sa.DateTime(timezone=True), nullable=True),
     )
+    op.create_index("ix_library_links_project_id", "library_links", ["project_id"])
     op.create_index("ix_library_links_created_by", "library_links", ["created_by"])
 
     op.create_table(

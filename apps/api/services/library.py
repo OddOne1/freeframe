@@ -15,7 +15,7 @@ from typing import Optional
 
 import jwt
 from jwt import InvalidTokenError
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
 from ..config import settings
 from ..models.library import (
@@ -71,18 +71,16 @@ def visible_clips(db, user):
 
 
 def visible_lists(db, user):
-    """Lists this person made, or that hold a clip they can see.
+    """Lists of the live projects this person is a member of."""
+    return db.query(LibraryList).filter(LibraryList.project_id.in_(_member_projects(user.id)))
 
-    Not every list: a name can be a client's, and someone outside the
-    project has no reason to learn it.
-    """
-    holding = (
-        select(LibraryListClip.list_id)
-        .join(LibraryClip, LibraryClip.id == LibraryListClip.clip_id)
-        .where(LibraryClip.project_id.in_(_member_projects(user.id)))
-    )
-    return db.query(LibraryList).filter(
-        or_(LibraryList.created_by == user.id, LibraryList.id.in_(holding))
+
+def is_member(db, user, project_id) -> bool:
+    return (
+        db.query(Project.id)
+        .filter(Project.id == project_id, Project.id.in_(_member_projects(user.id)))
+        .first()
+        is not None
     )
 
 
@@ -99,8 +97,8 @@ def may_edit(db, user, project_id) -> bool:
 def link_clips(db, link: LibraryLink):
     """THE client scope: every client read of a clip starts from this query.
 
-    Ready clips, in one of the link's lists, from live projects the link's
-    creator can edit right now.
+    Ready clips of the link's project, in one of its lists, while the project
+    is live and the link's creator can edit it.
     """
     listed = (
         select(LibraryListClip.clip_id)
@@ -110,6 +108,7 @@ def link_clips(db, link: LibraryLink):
     return db.query(LibraryClip).filter(
         LibraryClip.id.in_(listed),
         LibraryClip.status == "ready",
+        LibraryClip.project_id == link.project_id,
         LibraryClip.project_id.in_(_member_projects(link.created_by, SHARE_ROLES)),
     )
 

@@ -11,7 +11,9 @@ worked on; the library is where the good ones go, sorted into lists, and what cl
 - **Room for trimming.** A copy holds the clip and, if asked for, up to 30 seconds either side (the dialog offers
   2, 5 or 10). *Everything in the file can be watched, heard and read by a client*, not only the part between the
   in and out points.
-- **Lists** are a person, an event, a topic or a collection. A clip can be in several. Lists span projects.
+- **One library per project**, opened from the project next to SocialSnippet. Clips, lists and client links belong to
+  that project; nothing is shared between projects.
+- **Lists** are a person, an event, a topic or a collection. A clip can be in several.
 - **Search** covers title, speaker, topics, lists and what is said. Real matches come first. Below them, under "These
   come close", are misspellings, partial matches and related clips. If the server offers local AI ranking,
   close matches also go by meaning; without it search works the same, minus that.
@@ -19,14 +21,15 @@ worked on; the library is where the good ones go, sorted into lists, and what cl
 
 ### Who can do what
 
-| | See saved clips | Save, edit, delete | Share with clients |
+| | See saved clips and lists | Save, edit, delete, make lists | Share with clients |
 |---|---|---|---|
 | Owner, admin, editor of the project | yes | yes | yes |
 | Reviewer, viewer | yes | no | no |
 | Not in the project | no | no | no |
 | Client with a link | the link's lists only | no | no |
 
-A list is visible to whoever made it and to anyone who can see a clip in it.
+A list is renamed or deleted by whoever made it (or a superadmin). A link is managed by whoever made it (or a
+superadmin).
 
 ## Security design of client links
 
@@ -51,8 +54,8 @@ activity log, the time of the last visit, and a row describing a cut to render. 
 list, or a SocialSnippet clip. A trim exists in the client's page and in the file they download.
 
 **One query decides what a client sees.** Every read starts from `link_clips()`: finished clips, in one of the
-link's lists, from live projects that the link's *creator* can edit right now. If that person leaves the
-project or loses the editor role, its clips leave the link at the same moment. Clients never get the name or id of a
+link's lists, of the link's one project, while that project is live and the link's *creator* can edit it. If
+that person leaves the project or loses the editor role, the link empties at the same moment. Clients never get the name or id of a
 project or source file.
 
 **Always a password.** At least 8 characters; the page suggests one with about 59 bits. Only a bcrypt hash is stored,

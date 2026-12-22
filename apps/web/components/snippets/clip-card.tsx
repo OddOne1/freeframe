@@ -464,6 +464,7 @@ export const ClipCard = React.memo(function ClipCard(props: ClipCardProps) {
       {editable && <SaveIndicator status={saveStatus} onRetry={() => void saver.flush()} />}
       {exportsShown && (
         <SaveToLibrary
+          projectId={projectId}
           sourceId={clip.id}
           title={isMoment ? '' : draft.title ?? ''}
           range={range}
