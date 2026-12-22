@@ -586,6 +586,28 @@ def test_search_by_meaning_adds_close_results_and_never_breaks_search():
         assert _found("money") == [(4, "exact")]
 
 
+def test_the_ai_is_warmed_with_the_very_text_it_is_later_asked_about(db, world, api):
+    import sys
+    import types
+
+    warmed, ranked = [], []
+    fake = types.ModuleType("apps.api.services.ai_search")
+    fake.MEANING_CUTOFF = 0.4
+    fake.warm_texts = warmed.extend
+    fake.rank_texts = lambda q, items: ranked.extend(t for _, t in items) or []
+    with patch.dict(sys.modules, {"apps.api.services.ai_search": fake}):
+        list_id = _list(api, world.editor)
+        clip_id = _save(api, world.editor, world.D1.id, list_ids=[list_id])
+        _ready(db, clip_id)
+        for change in (None, {"title": "Another name"}):
+            if change:
+                r = api.as_(world.editor).patch(f"/library/clips/{clip_id}", json=change)
+                assert r.status_code == 200
+            api.as_(world.editor).get("/library/clips", params={"q": "power"})
+            assert ranked[-1] == warmed[-1]
+        assert len(warmed) == 2 and warmed[0] != warmed[1]
+
+
 def test_search_filters_and_facets_over_http(db, world, api, lib):
     second = _save(api, world.editor, world.D1.id)
     _ready(db, second)

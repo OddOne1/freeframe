@@ -12,8 +12,9 @@ shares its topics or speaker with one that does. Exact hits always come first.
 
 ── Search by meaning ─────────────────────────────────────────────────────
 `services/ai_search.rank_texts(query, [(id, text)]) -> [(id, score)] | None`
-belongs to the local AI. It is optional: missing, switched off or failing,
-search is what is described above without it.
+belongs to the local AI, as do `warm_texts` and `MEANING_CUTOFF`. It is
+optional: missing, switched off or failing, search is what is described above
+without it.
 """
 from __future__ import annotations
 
@@ -36,8 +37,9 @@ FUZZY_RATIO = 0.8
 PARTIAL_MIN = 0.5
 #: Related clips are added only while there are fewer exact hits than this.
 RELATED_BELOW = 6
-#: Lowest `rank_texts` score (0..1) that counts as near in meaning.
-MEANING_MIN = 0.5
+#: Lowest `rank_texts` score (0..1) that counts as near in meaning, when the
+#: local AI does not name its own (`ai_search.MEANING_CUTOFF`).
+MEANING_MIN = 0.40
 
 #: Words too common to search for, unless the query is nothing else.
 STOPWORDS = frozenset(
@@ -92,15 +94,29 @@ def _spellings(term: str, vocabulary) -> set:
 def _by_meaning(q: str, docs) -> dict:
     """{id: score} from the local AI; {} whenever it has nothing to say."""
     try:
-        from .ai_search import rank_texts
+        from . import ai_search
     except ImportError:
         return {}
     try:
-        ranked = rank_texts(q, [(d.id, d.text()) for d in docs])
+        ranked = ai_search.rank_texts(q, [(d.id, d.text()) for d in docs])
     except Exception:
         logger.warning("Search by meaning failed; keyword results only", exc_info=True)
         return {}
-    return {i: float(s) for i, s in ranked or [] if s >= MEANING_MIN}
+    cutoff = getattr(ai_search, "MEANING_CUTOFF", MEANING_MIN)
+    return {i: float(s) for i, s in ranked or [] if s >= cutoff}
+
+
+def warm(doc: Doc) -> None:
+    """Have the AI ready for this text before anybody searches. A clip is
+    saved whether or not this works."""
+    try:
+        from .ai_search import warm_texts
+    except ImportError:
+        return
+    try:
+        warm_texts([doc.text()])
+    except Exception:
+        logger.warning("Could not queue a clip for search by meaning", exc_info=True)
 
 
 def search(q: str, docs) -> list:

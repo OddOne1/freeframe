@@ -27,7 +27,7 @@ from ..schemas.library import (
     ActivityOut, ClipOut, ClipPatch, ClipsOut, CutIn, CutOut, LinkIn, LinkOut, LinkPatch, ListIn,
     ListOut, ListPatch, ListRef, SaveIn,
 )
-from ..services import library
+from ..services import library, library_search
 from ..services.auth_service import hash_password
 from ..services.snippet_admin import SnippetAdminError, clean_text
 from ..services.snippet_export import ExportError
@@ -256,6 +256,7 @@ def save_clip(body: SaveIn, db: Session = Depends(get_db),
     _put_in_lists(db, clip, list_ids, current_user)
     db.commit()
     db.refresh(clip)
+    library_search.warm(library.search_doc(clip))
     send_task_safe(render_library_clip, str(clip.id))
     return _one_out(db, clip, current_user)
 
@@ -285,6 +286,8 @@ def patch_clip(clip_id: uuid.UUID, body: ClipPatch, db: Session = Depends(get_db
         _put_in_lists(db, clip, _require_lists(db, body.list_ids, current_user), current_user)
     db.commit()
     db.refresh(clip)
+    if body.title is not None or body.topics is not None:
+        library_search.warm(library.search_doc(clip))
     return _one_out(db, clip, current_user)
 
 

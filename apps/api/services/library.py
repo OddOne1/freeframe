@@ -135,6 +135,15 @@ def lists_of(db, clip_ids, only_lists=None) -> dict:
 # ── Browsing ───────────────────────────────────────────────────────────────
 
 
+def search_doc(clip: LibraryClip, lists=()) -> library_search.Doc:
+    """A clip as search reads it. The text the AI embeds leaves the lists out,
+    so it is the same for every reader."""
+    return library_search.Doc(
+        id=clip.id, title=clip.title, speaker=clip.speaker_name or "",
+        topics=list(clip.topics or []), lists=list(lists), transcript=clip.transcript,
+    )
+
+
 @dataclass
 class Page:
     total: int
@@ -182,12 +191,8 @@ def browse(db, clips_query, *, only_lists, q="", list_id=None, speaker=None, top
 
     kinds: dict = {}
     if q.strip():
-        matches = library_search.search(q, [
-            library_search.Doc(
-                id=c.id, title=c.title, speaker=c.speaker_name or "", topics=list(c.topics or []),
-                lists=[e[1] for e in lists.get(c.id, [])], transcript=c.transcript,
-            ) for c in clips
-        ])
+        matches = library_search.search(
+            q, [search_doc(c, [e[1] for e in lists.get(c.id, [])]) for c in clips])
         by_id = {c.id: c for c in clips}
         clips = [by_id[m.id] for m in matches]
         kinds = {m.id: m.kind for m in matches}
