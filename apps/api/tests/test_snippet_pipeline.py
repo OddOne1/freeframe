@@ -1324,6 +1324,18 @@ def test_ordinary_files_are_not_socialsnippets(Session, two_track_source, stub):
     db.close()
 
 
+def _map_tracks(w, track):
+    from apps.api.models.snippet import SnippetSpeaker, SnippetTrackSpeaker
+    db = w.Session()
+    person = SnippetSpeaker(id=uuid.uuid4(), project_id=w.project_id, name=f"Mic {track}")
+    db.add(person)
+    db.flush()
+    db.add(SnippetTrackSpeaker(media_file_id=w.media_file_id, track_index=track,
+                               speaker_id=person.id))
+    db.commit()
+    db.close()
+
+
 def _rename_voice(w, voice, name):
     from apps.api.models.asset import MediaFile
     from apps.api.models.snippet import SnippetSpeaker
@@ -1390,21 +1402,42 @@ def test_names_stay_when_a_re_run_cannot_tell_voices(
     two_people_on_track_0(stub, voices)
     w = _build_world(Session, two_track_source, speakers=False)
     assert run(w) is None
-    clara = _rename_voice(w, 1, "Clara")
+    bob, clara = _rename_voice(w, 0, "Bob"), _rename_voice(w, 1, "Clara")
     before = spoken(w)
 
     reset_jobs(w)
-    two_people_on_track_0(stub, voices)
-    # Without recognition nothing cuts the segment in two; give Whisper the cut.
-    stub.script[0] = lambda: [_seg(0.1, 0.8, (0.1, 0.8, " Wie gehts?")),
-                              _seg(1.0, 1.9, (1.0, 1.9, " Sehr gut."))]
+    # Whisper hears both people on track 0 as one segment.
     if off:
         voices.reason = "switched off"
     else:
         voices.error = RuntimeError("model exploded")
     assert run(w) is None
-    assert [(t, v, s) for t, v, s, _x in spoken(w)] == [(t, v, s) for t, v, s, _x in before]
-    assert clara in [s for _t, _v, s, _x in spoken(w)]
+    assert spoken(w) == before
+    assert {bob, clara} <= {s for _t, _v, s, _x in before}
+
+
+class _Killed(BaseException):
+    """The worker process dies: nothing in the task gets to handle it."""
+
+
+@pytest.mark.parametrize("kills", [1, 2], ids=["once", "until skipped"])
+def test_a_track_added_before_a_worker_kill_is_still_stored(
+        Session, two_track_source, stub, voices, kills):
+    w = _build_world(Session, two_track_source, speakers=False)
+    _map_tracks(w, 0)
+    assert run(w) is None
+    assert {t for t, *_ in spoken(w)} == {0}
+
+    _map_tracks(w, 1)
+    voices.error = _Killed()
+    for _ in range(kills):
+        with pytest.raises(_Killed):
+            run(w)
+    voices.error, before = None, len(voices.runs)
+    assert run(w) is None
+    assert {t for t, *_ in spoken(w)} == {0, 1}
+    # A successful run earlier does not count towards giving up.
+    assert (len(voices.runs) > before) == (kills == 1)
 
 
 def test_recognition_that_keeps_killing_the_worker_is_skipped(

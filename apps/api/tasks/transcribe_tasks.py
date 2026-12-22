@@ -545,6 +545,20 @@ def _refusal_message(count: int) -> str:
     )
 
 
+def _outdate(db, media_file_id, profile, *stages) -> None:
+    """A stage is running again: what was made from its old output is not done.
+
+    Said in the database, at once, so that a worker killed on the way cannot
+    leave a later stage looking finished to the run that picks the job up.
+    """
+    db.query(SnippetJob).filter(
+        SnippetJob.media_file_id == media_file_id,
+        SnippetJob.stage.in_([profile.stage_prefix + s for s in stages]),
+        SnippetJob.status == SnippetJobStatus.done,
+    ).update({SnippetJob.status: SnippetJobStatus.pending}, synchronize_session=False)
+    db.commit()
+
+
 def _stage_plan(db, s3, media_file_id, technical_metadata, source, plan_key, profile, force: bool):
     """(plan, ran). `ran` is True when the track choice was (re)made.
 
@@ -569,6 +583,8 @@ def _stage_plan(db, s3, media_file_id, technical_metadata, source, plan_key, pro
                 return plan, False
             stored_streams = (plan.get("audio_streams"), plan.get("streams_from"))
     _job_start(db, job)
+    _outdate(db, media_file_id, profile,
+             SNIPPET_STAGE_GATE, SNIPPET_STAGE_SPEAKERS, SNIPPET_STAGE_STORE)
 
     if stored_streams is not None:
         streams, streams_from = stored_streams
@@ -610,6 +626,8 @@ def _stage_transcribe_track(db, s3, media_file_id, track, source, workdir, raw_k
             progress.finish(track)
             return data, False
     _job_start(db, job)
+    _outdate(db, media_file_id, profile,
+             SNIPPET_STAGE_GATE, SNIPPET_STAGE_SPEAKERS, SNIPPET_STAGE_STORE)
 
     wav = os.path.join(workdir, f"track_{track}.wav")
     _extract_track(source.path(), wav, track)
@@ -710,6 +728,7 @@ def _stage_gate(db, s3, media_file_id, tracks, raw, gated_key, profile, force: b
         if data is not None:
             return data, False
     _job_start(db, job)
+    _outdate(db, media_file_id, profile, SNIPPET_STAGE_SPEAKERS, SNIPPET_STAGE_STORE)
 
     track_words = {t: raw[t]["segments"] for t in tracks}
     track_rms = {t: raw[t]["rms"]["values"] for t in tracks}
@@ -789,10 +808,15 @@ def _stage_speakers(db, s3, media_file_id, tracks, gated_data, source, workdir, 
         # memory. Once more would probably do the same, for ever.
         _job_fail(db, media_file_id, stage,
                   f"The worker was killed {job.attempts} times while recognising speakers")
+        _outdate(db, media_file_id, profile, SNIPPET_STAGE_STORE)
         progress.speakers(1.0)
         return gated_data, False
     try:
+        # `attempts` counts starts in a row that never finished, nothing else.
+        if job.status != SnippetJobStatus.running:
+            job.attempts = 0
         _job_start(db, job)
+        _outdate(db, media_file_id, profile, SNIPPET_STAGE_STORE)
         mapped = {
             row.track_index: row.speaker_id
             for row in db.query(SnippetTrackSpeaker)
@@ -871,34 +895,26 @@ def _names_given(db, media_file_id) -> list:
 def _keep_old_voices(db, media_file_id, tracks: dict) -> dict:
     """The previous transcript's voices for a run that could not tell any.
 
-    Recognition that is off or failed must not undo who is who: a new segment
-    takes the voice heard for most of it on the same track before.
+    Recognition that is off or failed must not undo who is who. Each word
+    takes the voice that spoke at that time on the same track before, and a
+    segment is cut where that changes, as after recognition itself.
     """
     if any(s.get("voice") is not None for segments in tracks.values() for s in segments):
         return tracks
-    old = (
+    turns: dict = {}
+    for track, start_ms, end_ms, voice in (
         db.query(TranscriptSegment.track_index, TranscriptSegment.start_ms,
                  TranscriptSegment.end_ms, TranscriptSegment.voice_index)
         .filter(TranscriptSegment.media_file_id == media_file_id,
                 TranscriptSegment.voice_index.isnot(None))
         .all()
-    )
-    if not old:
-        return tracks
-
-    def _voiced(track, seg):
-        start, end = _ms(seg["start"]), _ms(seg["end"])
-        heard: dict = {}
-        for o_track, o_start, o_end, voice in old:
-            shared = min(end, o_end) - max(start, o_start)
-            if o_track == track and shared > 0:
-                heard[voice] = heard.get(voice, 0) + shared
-        for voice, shared in heard.items():
-            if shared * 2 > end - start:
-                return {**seg, "voice": voice}
-        return seg
-
-    return {t: [_voiced(t, s) for s in segments] for t, segments in tracks.items()}
+    ):
+        turns.setdefault(track, []).append(
+            {"start": start_ms / 1000, "end": end_ms / 1000, "voice": voice})
+    return {
+        t: split_segments(label_words(segments, turns[t]), lambda v: v) if t in turns else segments
+        for t, segments in tracks.items()
+    }
 
 
 def _speakers_of_segments(tracks: dict, mapping: dict, given: list) -> dict:
