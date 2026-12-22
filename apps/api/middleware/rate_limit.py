@@ -319,3 +319,32 @@ def share_work_rate_limit(kind: str):
         )
 
     return _dependency
+
+
+# ── clip library client links (docs/clip-library.md) ───────────────────────
+
+#: kind -> (per token, token window s, per IP, IP window s).
+#: `unlock` is the password guess: the token bucket is the real limit, for
+#: the reasons `login_rate_limit` gives. `render` queues an ffmpeg job.
+LIBRARY_LIMITS = {
+    "unlock": (20, 600, 60, 600),
+    "render": (60, 3600, 120, 3600),
+}
+
+
+def library_rate_limit(kind: str):
+    """Meter one client-link endpoint, by link token first and by IP second."""
+    per_token, token_window, per_ip, ip_window = LIBRARY_LIMITS[kind]
+
+    def _dependency(request: Request) -> None:
+        _meter_share_token_and_ip(
+            request,
+            token_action=f"library_{kind}_token",
+            per_token=per_token,
+            token_window=token_window,
+            ip_action=f"library_{kind}_ip",
+            per_ip=per_ip,
+            ip_window=ip_window,
+        )
+
+    return _dependency

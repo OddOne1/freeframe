@@ -21,6 +21,7 @@ FreeFrame gives production houses and creative teams a self-hosted platform for 
 - **Folder organization** within projects
 - **Team collaboration** with role-based permissions (org, team, project levels)
 - **Share links** for external reviewers (password-protected, expiring)
+- **Clip library** for saved clips, searchable by clients through password-protected links
 - **Guest commenting** via share links (no account required)
 - **Due date tracking** with email reminders
 - **Real-time updates** via Server-Sent Events
@@ -109,6 +110,7 @@ For the full guide including **SSL setup**, **bring-your-own infrastructure** (e
 | Guide | Description |
 |-------|-------------|
 | [Production Deployment](docs/deployment.md) | SSL, bring-your-own infra, scaling, troubleshooting |
+| [Clip library](docs/clip-library.md) | Saved clips, client links and their security design |
 | [Architecture](docs/architecture.md) | System design, data flow, media pipeline, permissions |
 | [Contributing](docs/contributing.md) | Dev setup, testing, code style, PR process |
 | [Environment Variables](.env.example) | Full config reference with comments |

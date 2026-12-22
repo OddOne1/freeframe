@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import {
   Layers,
+  Library,
   Bell,
   Upload,
   User,
@@ -29,6 +30,7 @@ interface NavItem {
 
 const navItems: NavItem[] = [
   { href: '/projects', label: 'Projects', icon: Layers },
+  { href: '/library', label: 'Clip library', icon: Library },
 ]
 
 interface SidebarProps {
