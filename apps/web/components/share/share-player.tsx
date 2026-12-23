@@ -35,12 +35,16 @@ export function SharePlayer({
   streamUrl,
   alphaStreamUrl = null,
   token,
+  shareSession,
+  posterUrl = null,
 }: {
   assetId: string
   streamUrl: string
   /** Transparency rendition for a video with alpha; see VideoPlayer. */
   alphaStreamUrl?: string | null
   token: string
+  shareSession?: string | null
+  posterUrl?: string | null
 }) {
   const [mods, setMods] = React.useState<{
     ReviewProvider: React.ComponentType<Record<string, unknown>>
@@ -76,7 +80,7 @@ export function SharePlayer({
 
   const { ReviewProvider, VideoPlayer } = mods
   return (
-    <ReviewProvider assetId={assetId} shareToken={token}>
+    <ReviewProvider assetId={assetId} shareToken={token} shareSession={shareSession}>
       {/* Deliberately NOT passed:
           - `lutPicker`: guests get no colour controls, matching what the
             folder-share path already does by omitting it.
@@ -86,6 +90,7 @@ export function SharePlayer({
         assetId={assetId}
         initialStreamUrl={streamUrl}
         initialAlphaStreamUrl={alphaStreamUrl}
+        initialPosterUrl={posterUrl}
         className="flex-1"
       />
     </ReviewProvider>

@@ -2,6 +2,7 @@
 
 import useSWR, { mutate as globalMutate } from 'swr'
 import { api } from '@/lib/api'
+import { fetchShareComments, postShareComment } from '@/lib/share-comments'
 import type { Comment, Annotation, CommentReaction } from '@/types'
 
 // ─── Extended comment type with nested data ───────────────────────────────────
@@ -41,12 +42,29 @@ function buildSWRKey(assetId: string | null, versionId: string | null): string |
   return `/assets/${assetId}/comments?version_id=${versionId}`
 }
 
-export function useComments(assetId: string | null, versionId: string | null) {
-  const swrKey = buildSWRKey(assetId, versionId)
+/** Set when the comments belong to a share link rather than the signed-in app. */
+export interface ShareCommentAccess {
+  token: string
+  shareSession?: string | null
+  showComments: boolean
+  /** The guest name gate: runs `work`, now or after asking who is posting. */
+  submit: (work: () => Promise<void>) => Promise<boolean>
+}
+
+export function useComments(assetId: string | null, versionId: string | null, share?: ShareCommentAccess) {
+  const appKey = buildSWRKey(assetId, versionId)
+  const swrKey = !share
+    ? appKey
+    : appKey && share.showComments
+      ? `share:${share.token}:${share.shareSession ?? ''}:${appKey}`
+      : null
 
   const { data, error, isLoading, mutate } = useSWR<CommentWithReplies[]>(
     swrKey,
-    (key: string) => api.get<CommentWithReplies[]>(key),
+    (key: string) =>
+      share
+        ? (fetchShareComments(share.token, assetId!, versionId, share.shareSession) as Promise<CommentWithReplies[]>)
+        : api.get<CommentWithReplies[]>(key),
     {
       revalidateOnFocus: false,
     },
@@ -85,6 +103,15 @@ export function useComments(assetId: string | null, versionId: string | null) {
     return newComment
   }
 
+  /** Post through the share link. Resolves false while the name prompt is up. */
+  async function createShareComment(payload: Omit<CreateCommentPayload, 'version_id'>): Promise<boolean> {
+    if (!share || !assetId || !versionId) throw new Error('No version selected')
+    return share.submit(async () => {
+      await postShareComment(share.token, assetId, { ...payload, version_id: versionId }, share.shareSession)
+      await mutate()
+    })
+  }
+
   // ─── Resolve comment ─────────────────────────────────────────────────────────
 
   async function resolveComment(commentId: string): Promise<void> {
@@ -117,6 +144,7 @@ export function useComments(assetId: string | null, versionId: string | null) {
     error,
     mutate,
     createComment,
+    createShareComment,
     resolveComment,
     deleteComment,
     addReaction,

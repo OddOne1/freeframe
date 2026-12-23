@@ -111,6 +111,20 @@ def live_version(db: Session, asset_id, version_id) -> AssetVersion | None:
     )
 
 
+def latest_ready_version(db: Session, asset_id) -> AssetVersion | None:
+    """The newest live version that has finished processing, or None."""
+    return (
+        db.query(AssetVersion)
+        .filter(
+            AssetVersion.asset_id == asset_id,
+            AssetVersion.deleted_at.is_(None),
+            AssetVersion.processing_status == ProcessingStatus.ready,
+        )
+        .order_by(AssetVersion.version_number.desc())
+        .first()
+    )
+
+
 def live_version_count(db: Session, asset_id) -> int:
     """How many versions of this asset are not deleted (§239).
 

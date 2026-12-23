@@ -54,6 +54,8 @@ interface VideoPlayerProps {
   initialStreamUrl?: string | null;
   /** Pre-fetched transparency rendition, alongside `initialStreamUrl`. */
   initialAlphaStreamUrl?: string | null;
+  /** Poster for the version being played, when it is not the asset's own. */
+  initialPosterUrl?: string | null;
   /**
    * Absolute URL to captions.vtt, or null when transcription hasn't
    * finished (or failed). The CC button is hidden entirely while null —
@@ -220,6 +222,7 @@ export function VideoPlayer({
   className,
   initialStreamUrl,
   initialAlphaStreamUrl,
+  initialPosterUrl,
   captionsUrl,
   captionsLanguage,
   cube,
@@ -253,7 +256,10 @@ export function VideoPlayer({
   // (measured) and showed solid black for that whole gap; the image was
   // already generated and already being served in the project grid, so
   // nothing new is fetched or stored for this.
-  const posterUrl = asset?.thumbnail_url ? resolveStreamUrl(asset.thumbnail_url) : undefined;
+  // `initialPosterUrl` (raw, like the stream URL) wins: a share link showing
+  // an older version must not wear the latest version's poster.
+  const posterSource = initialPosterUrl ?? asset?.thumbnail_url;
+  const posterUrl = posterSource ? resolveStreamUrl(posterSource) : undefined;
   // The version the review provider actually selected -- the newest READY
   // one, which is not necessarily the newest one (§117).
   const versionId = currentVersion?.id ?? null;

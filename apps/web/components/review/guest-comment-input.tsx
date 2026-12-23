@@ -114,12 +114,14 @@ interface GuestCommentInputProps {
    * composer 403s on every submit.
    */
   shareSession?: string | null
+  /** The version on screen, so the comment lands on what was commented on. */
+  versionId?: string | null
   /** Called after a comment is successfully submitted */
   onCommentPosted?: () => void
   className?: string
 }
 
-export function GuestCommentInput({ token, shareSession, onCommentPosted, className }: GuestCommentInputProps) {
+export function GuestCommentInput({ token, shareSession, versionId, onCommentPosted, className }: GuestCommentInputProps) {
   const [identity, setIdentity] = React.useState<GuestIdentity | null>(null)
   const [body, setBody] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
@@ -156,6 +158,7 @@ export function GuestCommentInput({ token, shareSession, onCommentPosted, classN
           body: trimmed,
           guest_email: identity.email,
           guest_name: identity.name,
+          ...(versionId ? { version_id: versionId } : {}),
         }),
       })
 

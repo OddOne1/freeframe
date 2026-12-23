@@ -40,8 +40,17 @@ import type {
 } from '@/types'
 import { ShareFieldsPanel } from './share-fields-panel'
 import { useShareSidebar, type FieldsVisibility } from './use-share-sidebar'
+import dynamic from 'next/dynamic'
+import { useShareStream } from '@/hooks/use-share-versions'
+import type { AssetVersion } from '@/types'
 import { DownloadMenu } from './download-menu'
 import { shareFetch, throwIfThrottled } from '@/lib/share-fetch'
+
+// Loaded only when a link actually has versions to switch between.
+const ShareVersions = dynamic(
+  () => import('@/components/share/share-versions').then((m) => m.ShareVersions),
+  { ssr: false },
+)
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -847,7 +856,21 @@ function ShareReviewInner({
   const { useComments } = require('@/hooks/use-comments')
 
   const { asset, versions, isLoading, comments, refetchComments, addComment } = useReview()
-  const { currentVersion, isDrawingMode, focusedCommentId } = useReviewStore()
+  const { currentVersion, isDrawingMode, focusedCommentId, setCurrentVersion, setFocusedCommentId, setActiveAnnotation } = useReviewStore()
+  const [compareOpen, setCompareOpen] = React.useState(false)
+  // The asset URL the provider fetched is the latest version's; an older one
+  // needs its own.
+  const olderVersionId =
+    currentVersion && versions?.[0] && currentVersion.id !== versions[0].id ? currentVersion.id : null
+  const older = useShareStream(token, asset?.id ?? '', olderVersionId, shareSession)
+  const selectVersion = React.useCallback(
+    (v: AssetVersion) => {
+      setFocusedCommentId?.(null)
+      setActiveAnnotation?.(null)
+      setCurrentVersion(v)
+    },
+    [setCurrentVersion, setFocusedCommentId, setActiveAnnotation],
+  )
   // Comments start collapsed on a phone so the media gets the screen; the
   // existing toggle in this viewer's own header opens them. On xl+ nothing
   // changes.
@@ -958,10 +981,25 @@ function ShareReviewInner({
           <span className="text-[13px] font-medium text-text-primary truncate">{assetName}</span>
         </div>
         <div className="flex items-center gap-2">
+          {versions && versions.length > 1 && currentVersion && (
+            <ShareVersions
+              token={token}
+              shareSession={shareSession}
+              asset={asset}
+              versions={versions}
+              currentId={currentVersion.id}
+              onSelect={selectVersion}
+              permission={permission}
+              showComments={sidebar.showComments}
+              linkExpiresAt={linkExpiresAt}
+              onCompareOpenChange={setCompareOpen}
+            />
+          )}
           <DownloadMenu
             token={token}
             assetId={asset.id}
             shareSession={shareSession}
+            versionId={versions?.length > 1 ? currentVersion?.id : undefined}
             variants={asset.download_variants ?? downloadVariants}
             iconOnly={false}
             className="flex items-center gap-1.5 h-7 px-3 rounded-md text-xs font-medium text-accent-foreground bg-accent hover:bg-accent-hover transition-colors"
@@ -985,12 +1023,15 @@ function ShareReviewInner({
       <div className="flex flex-col xl:flex-row flex-1 overflow-hidden min-h-0">
         {/* Media viewer — reuses project components */}
         <div className="flex-1 flex flex-col bg-bg-primary overflow-hidden min-w-0">
-          {asset.asset_type === 'video' && versionReady && VideoPlayer ? (
+          {compareOpen ? null : asset.asset_type === 'video' && versionReady && VideoPlayer && (!olderVersionId || older.url) ? (
             <VideoPlayer
+              key={olderVersionId ?? 'latest'}
               assetId={asset.id}
               comments={comments}
               className="flex-1"
-              initialStreamUrl={(asset as any).stream_url}
+              initialStreamUrl={olderVersionId ? older.url : (asset as any).stream_url}
+              initialAlphaStreamUrl={olderVersionId ? older.alphaUrl : undefined}
+              initialPosterUrl={olderVersionId ? older.thumbnailUrl : undefined}
               overlay={
                 <>
                   {AnnotationOverlay && <AnnotationOverlay key={focusedCommentId ?? 'none'} />}
@@ -1073,6 +1114,7 @@ function ShareReviewInner({
                       />
                     )}
                     <CommentInput
+                      hideVisibility
                       assetId={asset.id}
                       projectId=""
                       assetType={asset.asset_type}

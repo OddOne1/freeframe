@@ -6,7 +6,7 @@ import { Columns2, FlipHorizontal2, MessageSquare, Volume2, VolumeX, X } from 'l
 import { cn } from '@/lib/utils'
 import { useReviewStore } from '@/stores/review-store'
 import { useAuthStore } from '@/stores/auth-store'
-import { useComments } from '@/hooks/use-comments'
+import { useComments, type ShareCommentAccess } from '@/hooks/use-comments'
 import { useStreamUrl } from '@/hooks/use-stream-url'
 import { localTime, parseOffsetParam, type SideTiming } from '@/lib/compare-time'
 import { CompareVersionSelect } from './compare-version-select'
@@ -36,6 +36,10 @@ interface CompareOverlayProps {
   onClose(): void
   /** Mirror of the page's role gate — comment inputs render only when true. */
   canComment?: boolean
+  /** Set on a share link: streams and comments go through the link. */
+  share?: ShareCommentAccess
+  /** Where a right-pane switch is reported; defaults to the review store. */
+  onRightVersionChange?: (v: AssetVersion) => void
 }
 
 function mediaOf(v: AssetVersion | null | undefined): { fps?: number | null; duration_seconds?: number | null } {
@@ -45,11 +49,12 @@ function mediaOf(v: AssetVersion | null | undefined): { fps?: number | null; dur
 }
 
 /** Fullscreen two-version compare. Chrome: select A, (image mode toggle), select B, close. */
-export function CompareOverlay({ asset, versions, rightVersion, onClose, canComment = true }: CompareOverlayProps) {
+export function CompareOverlay({ asset, versions, rightVersion, onClose, canComment = true, share, onRightVersionChange }: CompareOverlayProps) {
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
-  const setCurrentVersion = useReviewStore((s) => s.setCurrentVersion)
+  const storeSetCurrentVersion = useReviewStore((s) => s.setCurrentVersion)
+  const setCurrentVersion = onRightVersionChange ?? storeSetCurrentVersion
   const setActiveAnnotation = useReviewStore((s) => s.setActiveAnnotation)
   const setFocusedCommentId = useReviewStore((s) => s.setFocusedCommentId)
   // Remount key for the per-pane AnnotationOverlays (page.tsx idiom) so a
@@ -129,8 +134,8 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
   )
 
   // Streams
-  const { url: urlA, error: streamErrA } = useStreamUrl(asset.id, left?.id ?? null)
-  const { url: urlB, error: streamErrB } = useStreamUrl(asset.id, right.id)
+  const { url: urlA, error: streamErrA } = useStreamUrl(asset.id, left?.id ?? null, share)
+  const { url: urlB, error: streamErrB } = useStreamUrl(asset.id, right.id, share)
 
   // Timings — ONE source shared by the transport, scrubber, localTime and markers.
   // Stored metadata first; reactive element-duration fallback (below) for
@@ -212,10 +217,11 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
   }, [isVideo, urlA, urlB, videoRefA, videoRefB])
 
   // Per-side comments
-  const sideA = useComments(asset.id, left?.id ?? null)
-  const sideB = useComments(asset.id, right.id)
+  const sideA = useComments(asset.id, left?.id ?? null, share)
+  const sideB = useComments(asset.id, right.id, share)
   const [panelAOpen, setPanelAOpen] = React.useState(false)
-  const [panelBOpen, setPanelBOpen] = React.useState(true)
+  const commentsShown = share?.showComments ?? true
+  const [panelBOpen, setPanelBOpen] = React.useState(commentsShown)
 
   // Annotation AUTHORING: at most one pane draws at a time (the Fabric canvas is
   // a module-level singleton — a second mounted AnnotationCanvas disposes the
@@ -292,14 +298,14 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
     .filter((c) => c.timecode_start != null && !c.resolved)
     .map((c) => ({
       id: c.id, tc: c.timecode_start as number,
-      authorName: c.author?.name ?? c.guest_author?.name ?? 'Unknown',
+      authorName: c.author?.name ?? c.guest_author?.name ?? (c as { author_label?: string }).author_label ?? 'Unknown',
       body: c.body, hasAnnotation: Boolean(c.annotation),
     }))
   const markersB: ScrubberMarker[] = sideB.comments
     .filter((c) => c.timecode_start != null && !c.resolved)
     .map((c) => ({
       id: c.id, tc: c.timecode_start as number,
-      authorName: c.author?.name ?? c.guest_author?.name ?? 'Unknown',
+      authorName: c.author?.name ?? c.guest_author?.name ?? (c as { author_label?: string }).author_label ?? 'Unknown',
       body: c.body, hasAnnotation: Boolean(c.annotation),
     }))
 
@@ -328,15 +334,17 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
   // renders (it's gated on onSubmitReply being defined).
   const handleReplyA = React.useCallback(
     async (parentId: string, body: string) => {
+      if (share) return sideA.createShareComment({ body, parent_id: parentId })
       await sideA.createComment(body, undefined, undefined, undefined, parentId)
     },
-    [sideA],
+    [sideA, share],
   )
   const handleReplyB = React.useCallback(
     async (parentId: string, body: string) => {
+      if (share) return sideB.createShareComment({ body, parent_id: parentId })
       await sideB.createComment(body, undefined, undefined, undefined, parentId)
     },
-    [sideB],
+    [sideB, share],
   )
 
   // Version switch (either pane): offA/offB were calibrated for the OLD pair —
@@ -423,7 +431,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
       className="grid shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-t border-border px-3 py-1.5"
     >
       <div className="flex justify-start">
-        <button
+        {commentsShown && <button
           type="button"
           aria-label="Toggle left comments"
           title={`Comments on ${badgeA}`}
@@ -434,7 +442,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
           )}
         >
           <MessageSquare className="h-4 w-4" />
-        </button>
+        </button>}
       </div>
       <CompareZoomControls
         zoomPct={transform.zoomPct}
@@ -443,7 +451,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
         fit={transform.fit}
       />
       <div className="flex justify-end">
-        <button
+        {commentsShown && <button
           type="button"
           aria-label="Toggle right comments"
           title={`Comments on ${badgeB}`}
@@ -454,7 +462,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
           )}
         >
           <MessageSquare className="h-4 w-4" />
-        </button>
+        </button>}
       </div>
     </div>
   )
@@ -523,11 +531,11 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
             <div className="flex h-full flex-col">
               <CommentPanel
                 comments={sideA.comments}
-                currentUserId={user?.id}
-                onResolve={async (id) => { await sideA.resolveComment(id) }}
-                onDelete={async (id) => { await sideA.deleteComment(id) }}
-                onAddReaction={async (id, e) => { await sideA.addReaction(id, e) }}
-                onRemoveReaction={async (id, e) => { await sideA.removeReaction(id, e) }}
+                currentUserId={share ? undefined : user?.id}
+                onResolve={async (id) => { if (!share) await sideA.resolveComment(id) }}
+                onDelete={async (id) => { if (!share) await sideA.deleteComment(id) }}
+                onAddReaction={async (id, e) => { if (!share) await sideA.addReaction(id, e) }}
+                onRemoveReaction={async (id, e) => { if (!share) await sideA.removeReaction(id, e) }}
                 onReply={() => {}}
                 onSubmitReply={handleReplyA}
                 onSeekToTimecode={(tc, pause) => {
@@ -542,6 +550,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
                 assetId={asset.id}
                 projectId={asset.project_id}
                 assetType={asset.asset_type}
+                hideVisibility={Boolean(share)}
                 playheadTimeOverride={isVideo ? localTime(transport.t, timingA) : undefined}
                 disableAnnotations={!canAuthor}
                 annotationActive={drawingSide === 'a'}
@@ -558,6 +567,15 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
                   visibility?: string,
                   mentionUserIds?: string[],
                 ) => {
+                  if (share) {
+                    await sideA.createShareComment({
+                      body,
+                      timecode_start: timecodeStart,
+                      timecode_end: timecodeEnd,
+                      annotation: annotationData ? { drawing_data: annotationData } : undefined,
+                    })
+                    return
+                  }
                   await sideA.createComment(
                     body,
                     timecodeStart,
@@ -685,11 +703,11 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
             <div className="flex h-full flex-col">
               <CommentPanel
                 comments={sideB.comments}
-                currentUserId={user?.id}
-                onResolve={async (id) => { await sideB.resolveComment(id) }}
-                onDelete={async (id) => { await sideB.deleteComment(id) }}
-                onAddReaction={async (id, e) => { await sideB.addReaction(id, e) }}
-                onRemoveReaction={async (id, e) => { await sideB.removeReaction(id, e) }}
+                currentUserId={share ? undefined : user?.id}
+                onResolve={async (id) => { if (!share) await sideB.resolveComment(id) }}
+                onDelete={async (id) => { if (!share) await sideB.deleteComment(id) }}
+                onAddReaction={async (id, e) => { if (!share) await sideB.addReaction(id, e) }}
+                onRemoveReaction={async (id, e) => { if (!share) await sideB.removeReaction(id, e) }}
                 onReply={() => {}}
                 onSubmitReply={handleReplyB}
                 onSeekToTimecode={(tc, pause) => {
@@ -703,6 +721,7 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
                 assetId={asset.id}
                 projectId={asset.project_id}
                 assetType={asset.asset_type}
+                hideVisibility={Boolean(share)}
                 playheadTimeOverride={isVideo ? localTime(transport.t, timingB) : undefined}
                 disableAnnotations={!canAuthor}
                 annotationActive={drawingSide === 'b'}
@@ -719,6 +738,15 @@ export function CompareOverlay({ asset, versions, rightVersion, onClose, canComm
                   visibility?: string,
                   mentionUserIds?: string[],
                 ) => {
+                  if (share) {
+                    await sideB.createShareComment({
+                      body,
+                      timecode_start: timecodeStart,
+                      timecode_end: timecodeEnd,
+                      annotation: annotationData ? { drawing_data: annotationData } : undefined,
+                    })
+                    return
+                  }
                   await sideB.createComment(
                     body,
                     timecodeStart,

@@ -51,6 +51,9 @@ interface CommentInputProps {
   playheadTimeOverride?: number;
   /** Compare mode: hide drawing tools and never attach annotation payloads. */
   disableAnnotations?: boolean;
+  /** Share links: every comment posted there is public, so offering
+   *  "Internal" would promise something that does not happen. */
+  hideVisibility?: boolean;
   /**
    * Compare mode: this input's drawing state, controlled by the parent (which
    * pane is the single active drawing side). When provided it REPLACES the
@@ -200,6 +203,7 @@ export function CommentInput({
   onPauseVideo,
   playheadTimeOverride,
   disableAnnotations,
+  hideVisibility = false,
   annotationActive,
   onToggleAnnotation,
   className,
@@ -741,6 +745,7 @@ export function CommentInput({
 
             <div className="flex items-center gap-2">
               {/* Visibility dropdown */}
+              {!hideVisibility && (
               <div className="relative" ref={visRef}>
                 <button
                   onClick={() => setVisDropdownOpen((p) => !p)}
@@ -797,6 +802,7 @@ export function CommentInput({
                   </div>
                 )}
               </div>
+              )}
 
               {/* Submit */}
               <button
