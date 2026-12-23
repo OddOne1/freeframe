@@ -28,6 +28,7 @@ celery_app = Celery(
         "apps.api.tasks.snippet_export_tasks",
         "apps.api.tasks.library_tasks",
         "apps.api.tasks.sync_tasks",
+        "apps.api.tasks.ai_tasks",
     ],
 )
 
@@ -244,6 +245,11 @@ celery_app.conf.update(
         "apps.api.tasks.sync_tasks.*": {"queue": "sync"},
         "sync_push_tick": {"queue": "sync"},
         "verify_incoming_file": {"queue": "sync"},
+        # Local AI (docs/local-ai.md): its own queue and worker (ai_worker,
+        # concurrency 1), since judging one file takes minutes.
+        "apps.api.tasks.ai_tasks.*": {"queue": "ai"},
+        "ai_tick": {"queue": "ai"},
+        "ai_remember_texts": {"queue": "ai"},
     },
     # Rate limiting for email queues (SES limits)
     task_annotations={
@@ -391,7 +397,19 @@ celery_app.conf.beat_schedule = {
         "schedule": crontab(minute="*/1"),
         "options": {"expires": 50},
     },
+    # Local AI: indexes and judges whatever changed (tasks/ai_tasks.py). A
+    # tick can work for 15 minutes; the ones queued behind it expire.
+    "ai-tick": {
+        "task": "ai_tick",
+        "schedule": crontab(minute="*/1"),
+        "options": {"expires": 50},
+    },
 }
+# Expired messages are only dropped by a worker that receives them, and
+# without the `ai` compose profile there is none: the queue would grow by one
+# message a minute for ever.
+if not settings.ai_enabled:
+    del celery_app.conf.beat_schedule["ai-tick"]
 
 
 import threading

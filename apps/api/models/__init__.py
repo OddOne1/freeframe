@@ -24,6 +24,7 @@ from .library import (
     LibraryList, LibraryClip, LibraryListClip, LibraryLink, LibraryLinkList,
     LibraryLinkActivity, LibraryDownload,
 )
+from .ai import TranscriptChunk, TranscriptAiState, AiTextVector
 from .sync import (
     SyncIdentity, SyncPairingCode, SyncPeer, SyncProjectLink, SyncOutgoingFile,
     SyncIncomingFile, SyncFolderMap,

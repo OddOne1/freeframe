@@ -296,6 +296,8 @@ DEFAULT_SETTINGS = {
     "export_retention_days": 30,
     "export_aspect": "9:16",
     "caption_font": None,
+    "ai_judge": False,
+    "clip_directions": None,
 }
 
 SETTINGS_FIELDS = tuple(DEFAULT_SETTINGS)
@@ -369,6 +371,8 @@ def write_settings(db, project_id, after: dict) -> bool:
     row.export_retention_days = _explicit(after["export_retention_days"])
     row.export_aspect = after["export_aspect"]
     row.caption_font = _explicit(after["caption_font"])
+    row.ai_judge = after["ai_judge"]
+    row.clip_directions = _explicit(after["clip_directions"])
     return created
 
 

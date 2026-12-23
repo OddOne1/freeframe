@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from botocore.exceptions import ClientError
-from sqlalchemy import insert, not_, select
+from sqlalchemy import and_, func, insert, not_, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from .celery_app import celery_app
@@ -44,6 +44,7 @@ from ..models.snippet import (
     SnippetSpeaker, SnippetStatus, SnippetTrackSpeaker, TranscriptSegment, TranscriptWord,
     general_stage_clause, has_general_transcript, media_file_is_hidden,
 )
+from ..services.ai_judge import GENERATOR_PREFIX as AI_GENERATOR_PREFIX, SOURCE as AI_SOURCE
 from ..services.snippet_detect import detect_snippets, drop_overlapping
 from ..services import diarizer
 from ..services.speaker_voices import (
@@ -1194,53 +1195,69 @@ def snippet_words_by_track(db, media_file_id) -> dict:
     return tracks
 
 
-def replaceable_snippets():
-    """SQL criteria: the clips a detect run may delete and replace.
+def _made_by_local_ai():
+    # coalesce: an imported `llm` clip may have no generator, and NULL would
+    # make the NOT below leave it out of the clips that are kept.
+    return and_(Snippet.source == AI_SOURCE,
+                func.coalesce(Snippet.generator, "").startswith(AI_GENERATOR_PREFIX + ":"))
+
+
+def _untouched(made_by):
+    return (made_by, Snippet.status == SnippetStatus.suggested, Snippet.user_edited_at.is_(None))
+
+
+def replaceable_snippets(local_ai: bool = False):
+    """SQL criteria: the clips one kind of picking may delete and replace.
 
     THE one statement of the rule, for the pipeline's detect stage,
     scripts/snippet_detect.py (and its --dry-run count), snippet_reprocess.py
-    (through the pipeline) and the re-detect after a speaker is named:
-    `source='keyword'` AND `status='suggested'` AND never edited by a person.
-    Every other clip is kept, and each exclusion is deliberate:
+    (through the pipeline), the re-detect after a speaker is named and the
+    local AI (services/ai_judge.py). Keyword detection and the local AI stand
+    side by side, so each replaces only its own suggestions: its own
+    `source`, `status='suggested'` and never edited by a person. Every other
+    clip is kept, and each exclusion is deliberate:
 
-      * source `import`, `manual` or `llm` did not come from this detector,
-        so it is not the detector's to replace;
-      * a keyword row somebody APPROVED or REJECTED is a decision. Deleting
-        it would either lose an approved clip or re-suggest one that was
-        already turned down;
-      * a keyword row a person trimmed, retitled or re-topiced
-        (`user_edited_at`) is their work, approved or not.
+      * source `import`, `manual` or any other `llm` was picked by neither;
+      * a row somebody APPROVED or REJECTED is a decision. Deleting it would
+        either lose an approved clip or re-suggest one that was already
+        turned down;
+      * a row a person trimmed, retitled or re-topiced (`user_edited_at`) is
+        their work, approved or not.
     """
-    return (
-        Snippet.source == "keyword",
-        Snippet.status == SnippetStatus.suggested,
-        Snippet.user_edited_at.is_(None),
-    )
+    return _untouched(_made_by_local_ai() if local_ai else Snippet.source == "keyword")
 
 
-def replace_keyword_snippets(db, media_file_id, rows) -> dict:
+def untouched_suggestions():
+    """SQL criteria: either kind's suggestions that nobody has decided on. They
+    do not stand in the way of new ones; every other clip does."""
+    return _untouched(or_(Snippet.source == "keyword", _made_by_local_ai()))
+
+
+def replace_keyword_snippets(db, media_file_id, rows, local_ai: bool = False) -> dict:
     """Swap this file's replaceable suggestions (`replaceable_snippets`) for `rows`.
 
-    The clips that stay are also respected by what is added: a new row that
-    overlaps a kept clip by more than snippet_detect.MAX_OVERLAP_RATIO is not
-    created (`drop_overlapping`), so a rejected clip is not suggested again
-    and an edited one gets no untrimmed twin.
+    Clips a person decided on, made or imported are also respected by what is
+    added: a new row that overlaps one by more than
+    snippet_detect.MAX_OVERLAP_RATIO is not created (`drop_overlapping`), so a
+    rejected clip is not suggested again and an edited one gets no untrimmed
+    twin. An untouched suggestion of the other kind may overlap: the two are
+    shown side by side.
 
-    `quality_score` is stored as detection scored it (0..1, keyword-v2) and
-    the row's `reasons` are not stored: they are for the scripts' output.
+    `quality_score` is stored as scored (0..1) and detection's `reasons`
+    codes are not stored: they are for the scripts' output.
 
     Returns {"removed": n, "created": m, "skipped": k}; `skipped` counts the
     rows dropped for overlapping a kept clip.
     """
     removed = (
         db.query(Snippet)
-        .filter(Snippet.media_file_id == media_file_id, *replaceable_snippets())
+        .filter(Snippet.media_file_id == media_file_id, *replaceable_snippets(local_ai))
         .delete(synchronize_session=False)
     )
     kept = [
         {"start_ms": start, "end_ms": end}
         for start, end in db.query(Snippet.start_ms, Snippet.end_ms)
-        .filter(Snippet.media_file_id == media_file_id)
+        .filter(Snippet.media_file_id == media_file_id, not_(and_(*untouched_suggestions())))
         .all()
     ]
     rows, skipped = drop_overlapping(rows, kept)
@@ -1259,6 +1276,8 @@ def replace_keyword_snippets(db, media_file_id, rows) -> dict:
             status=SnippetStatus.suggested,
             source=row.get("source") or "keyword",
             generator=row.get("generator"),
+            # Detection's `reasons` (codes) stay out; this is the AI's sentence.
+            reason=row.get("reason"),
         ))
     db.commit()
     return {"removed": removed or 0, "created": len(rows), "skipped": skipped}
@@ -1284,6 +1303,26 @@ def snippet_detect_input(db, media_file_id) -> dict:
     }
 
 
+def drop_outdated_ai_picks(db, media_file_id) -> int:
+    """Delete untouched AI picks made from a transcript that has been replaced.
+
+    Their times and words belong to the old one. The AI cannot be left to do
+    it: it may be switched off for this project by now, and when it is on it
+    gets to the file later. A speaker being named keeps the segments, and so
+    the picks. Does not commit.
+    """
+    transcribed_at = (
+        db.query(func.max(TranscriptSegment.created_at))
+        .filter(TranscriptSegment.media_file_id == media_file_id)
+        .scalar()
+    )
+    query = db.query(Snippet).filter(
+        Snippet.media_file_id == media_file_id, *replaceable_snippets(local_ai=True))
+    if transcribed_at is not None:  # none at all: the new transcript is empty
+        query = query.filter(Snippet.created_at < transcribed_at)
+    return query.delete(synchronize_session=False)
+
+
 def run_detect_for_media_file(db, media_file_id) -> dict:
     """Detect and store this file's clip suggestions. Raises on failure.
 
@@ -1302,7 +1341,9 @@ def run_detect_for_media_file(db, media_file_id) -> dict:
         return {"removed": 0, "created": 0, "skipped": 0, "tracks": []}
     media_file = snippet_detect_input(db, media_file_id)
     rows = detect_snippets(media_file)
+    outdated = drop_outdated_ai_picks(db, media_file_id)
     result = replace_keyword_snippets(db, media_file_id, rows)
+    result["removed"] += outdated
     result["tracks"] = sorted(media_file["tracks"])
     return result
 

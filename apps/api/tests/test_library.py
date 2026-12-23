@@ -613,7 +613,8 @@ def test_search_by_meaning_adds_close_results_and_never_breaks_search():
     import types
 
     fake = types.ModuleType("apps.api.services.ai_search")
-    with patch.dict(sys.modules, {"apps.api.services.ai_search": fake}):
+    with patch.dict(sys.modules, {"apps.api.services.ai_search": fake}), \
+            patch("apps.api.services.ai_search", fake, create=True):
         fake.rank_texts = lambda q, texts: [(4, 0.9), (2, 0.1)]
         assert _found("salary") == [(4, "close")]
         fake.rank_texts = lambda q, texts: None
@@ -631,7 +632,8 @@ def test_the_ai_is_warmed_with_the_very_text_it_is_later_asked_about(db, world, 
     fake.MEANING_CUTOFF = 0.4
     fake.warm_texts = warmed.extend
     fake.rank_texts = lambda q, items: ranked.extend(t for _, t in items) or []
-    with patch.dict(sys.modules, {"apps.api.services.ai_search": fake}):
+    with patch.dict(sys.modules, {"apps.api.services.ai_search": fake}), \
+            patch("apps.api.services.ai_search", fake, create=True):
         list_id = _list(api, world.editor)
         clip_id = _save(api, world.editor, world.D1.id, list_ids=[list_id])
         _ready(db, clip_id)

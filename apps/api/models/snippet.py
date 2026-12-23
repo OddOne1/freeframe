@@ -348,6 +348,12 @@ class SnippetProjectSettings(Base):
         String(5), nullable=False, default="9:16", server_default="9:16"
     )
     caption_font: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    #: Let the local AI pick the clip suggestions (services/ai_judge.py).
+    ai_judge: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    #: What this project wants from a clip, in the owner's own words.
+    clip_directions: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -652,6 +658,9 @@ class Snippet(AssetBound, Base):
         Enum(SnippetStatus, name="snippetstatus"),
         nullable=False, default=SnippetStatus.suggested, server_default=SnippetStatus.suggested.value,
     )
+    #: The local AI's one sentence on why it picked this clip; NULL for
+    #: every other source.
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     #: When a person last changed the title, topics or in/out points (PATCH
     #: /snippets/{id}); NULL = never. A status change alone does not set it.
     #: Clip detection treats a row with it like an approved one: never

@@ -269,6 +269,94 @@ services:
       retries: 3
     restart: unless-stopped
 
+  # ── Local AI (docs/local-ai.md) ────────────────────────────────────────
+  # Opt-in: AI_ENABLED=true and COMPOSE_PROFILES=ai in .env.prod. Two
+  # llama.cpp servers (MIT) with open-weight models (Apache 2.0), reachable
+  # only from inside this compose network: no published port, no Traefik
+  # label. The models are downloaded once, on the first start, into the
+  # ai_models volume; after that AI_OFFLINE=true keeps them from contacting
+  # the Hugging Face hub at all.
+  #
+  # Same CPU pin as transcribe_worker, for the same reason, and with less
+  # weight under contention than anything else here: transcodes come first,
+  # then transcription, then this. ai_embed is the exception, because a
+  # person is waiting for a search; it is idle nearly all the time.
+  ai_embed:
+    image: ghcr.io/ggml-org/llama.cpp:server-b13597
+    profiles: ["ai"]
+    environment:
+      - LLAMA_CACHE=/models
+      - LLAMA_ARG_OFFLINE=${AI_OFFLINE:-false}
+    command: >
+      -hf ${AI_EMBED_MODEL:-Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0}
+      --embedding --pooling last
+      --ctx-size 8192 --batch-size 2048 --ubatch-size 2048 --parallel 4
+      --threads ${AI_EMBED_THREADS:-6}
+      --host 0.0.0.0 --port 8080
+    cpuset: "${AI_CPUSET:-${TRANSCRIBE_CPUSET:-12-23}}"
+    cpu_shares: 512
+    mem_limit: ${AI_EMBED_MEM_LIMIT:-4g}
+    volumes:
+      - ai_models:/models
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      # The first start downloads the model.
+      start_period: 15m
+      retries: 3
+    restart: unless-stopped
+
+  ai_llm:
+    image: ghcr.io/ggml-org/llama.cpp:server-b13597
+    profiles: ["ai"]
+    environment:
+      - LLAMA_CACHE=/models
+      - LLAMA_ARG_OFFLINE=${AI_OFFLINE:-false}
+    # One slot: the worker asks for one clip at a time, and the project's
+    # directions stay cached in it between clips.
+    command: >
+      -hf ${AI_LLM_MODEL:-unsloth/Qwen3.5-4B-GGUF:Q4_K_M} --no-mmproj
+      --ctx-size 8192 --parallel 1 --reasoning off
+      --threads ${AI_LLM_THREADS:-10}
+      --host 0.0.0.0 --port 8080
+    cpuset: "${AI_CPUSET:-${TRANSCRIBE_CPUSET:-12-23}}"
+    cpu_shares: 128
+    mem_limit: ${AI_LLM_MEM_LIMIT:-10g}
+    volumes:
+      - ai_models:/models
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30m
+      retries: 3
+    restart: unless-stopped
+
+  # Asks the two servers above; does no heavy work itself. Concurrency 1:
+  # ai_tick relies on never running twice at once.
+  ai_worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile.prod
+    profiles: ["ai"]
+    env_file:
+      - .env.prod
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: sh -c "celery -A apps.api.tasks.celery_app worker -Q ai -c 1 --loglevel=info"
+    # §114 healthcheck reasoning as `worker` above.
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A apps.api.tasks.celery_app inspect ping -d celery@$$HOSTNAME --timeout 10 > /dev/null 2>&1 || exit 1"]
+      interval: 60s
+      timeout: 15s
+      start_period: 60s
+      retries: 3
+    restart: unless-stopped
+
   beat:
     build:
       context: .
@@ -370,3 +458,5 @@ volumes:
   letsencrypt:
   # §125 — replaces whisper_models, which was mounted at a root-owned path.
   whisper_cache:
+  # Weights of the two local AI models (about 3.5 GB).
+  ai_models:

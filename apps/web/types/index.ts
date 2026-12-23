@@ -1452,11 +1452,16 @@ export interface SnippetSettings {
   export_retention_days: number | null
   export_aspect: SnippetAspect
   caption_font: string | null
+  /** The local AI adds its own clip picks beside the keyword suggestions. */
+  ai_judge?: boolean
+  clip_directions?: string | null
+  /** Whether this server runs the local AI at all. */
+  ai_available?: boolean
   /** false on a satellite server, where SocialSnippet is switched off. */
   available?: boolean
 }
 
-export type SnippetSettingsPatch = Partial<Omit<SnippetSettings, 'available'>>
+export type SnippetSettingsPatch = Partial<Omit<SnippetSettings, 'available' | 'ai_available'>>
 
 export interface SnippetProcessResult {
   asset_id: string

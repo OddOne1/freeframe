@@ -91,6 +91,11 @@ export function SnippetSettingsDialog({
         source_folder_id: draft.source_folder_id,
         export_aspect: draft.export_aspect,
         export_retention_days: retention,
+        // Left alone on a server without the local AI, which shows no fields for them.
+        ...(draft.ai_available && {
+          ai_judge: draft.ai_judge ?? false,
+          clip_directions: draft.clip_directions ?? null,
+        }),
       })
       onSaved(saved)
       onOpenChange(false)
@@ -176,6 +181,30 @@ export function SnippetSettingsDialog({
                 </label>
               )}
             </div>
+
+            {draft.ai_available && (
+              <div className="space-y-2">
+                <LabelledSwitch
+                  label="AI clip picking"
+                  description="The AI on this server adds its own picks beside the keyword suggestions."
+                  checked={draft.ai_judge ?? false}
+                  onCheckedChange={(ai_judge) => setDraft((d) => ({ ...d, ai_judge }))}
+                />
+                {draft.ai_judge && (
+                  <label className="block space-y-1.5 text-sm font-medium text-text-secondary">
+                    Clip directions
+                    <textarea
+                      value={draft.clip_directions ?? ''}
+                      onChange={(e) => setDraft((d) => ({ ...d, clip_directions: e.target.value }))}
+                      maxLength={2000}
+                      rows={4}
+                      placeholder="What should a clip be about? For example: injuries and comebacks."
+                      className="w-full rounded-md border border-border bg-bg-secondary px-2 py-1.5 text-sm font-normal text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-border-focus focus:ring-1 focus:ring-border-focus"
+                    />
+                  </label>
+                )}
+              </div>
+            )}
 
             {error && (
               <p role="alert" className="text-sm text-status-error">

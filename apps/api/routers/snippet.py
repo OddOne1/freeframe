@@ -45,6 +45,7 @@ from fastapi import status as http_status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..config import settings as app_settings
 from ..database import get_db
 from ..middleware.auth import get_current_user
 from ..models.asset import Asset, AssetType, AssetVersion, MediaFile, TranscriptionStatus
@@ -56,7 +57,7 @@ from ..models.snippet import (
 )
 from ..models.user import User
 from ..schemas.snippet import (
-    Clip, ClipGroup, DetectSummary, SearchOut, SnippetFilesOut, SnippetHideIn, SnippetHideItem,
+    Clip, ClipGroup, DetectSummary, SearchOut, SnippetAiStatusOut, SnippetFilesOut, SnippetHideIn, SnippetHideItem,
     SnippetHideOut, SnippetPatch, SnippetProcessIn, SnippetProcessItem,
     SnippetProcessOut, SnippetSettingsOut, SnippetSettingsPatch, SnippetSourceLiteral,
     SnippetStatusLiteral, SpeakerIn, SpeakerOut, SuggestOut, TrackOut, TrackSpeakerIn,
@@ -67,6 +68,7 @@ from ..services.permissions import (
     folder_chain_is_live, get_project_member, is_project_owner_or_superadmin,
     require_project_role,
 )
+from ..services.ai_judge import DIRECTIONS_MAX_CHARS
 from ..services.snippet_admin import SnippetAdminError
 from .hls_proxy import create_hls_token, proxy_url_for
 
@@ -226,6 +228,8 @@ def _clip(hit: snippet_search.Hit, info: snippet_search.FileInfo, speakers: dict
         viral_score=s.viral_score if s is not None else None,
         source=s.source if s is not None else None,
         generator=s.generator if s is not None else None,
+        reason=s.reason if s is not None else None,
+        match=hit.match,
         status=s.status.value if s is not None else None,
         user_edited=s is not None and s.user_edited_at is not None,
         stream_url=stream,
@@ -245,7 +249,8 @@ def _snippet_hit(s: Snippet) -> snippet_search.Hit:
 
 
 def _settings_out(values: dict) -> SnippetSettingsOut:
-    return SnippetSettingsOut(**{k: values[k] for k in snippet_admin.SETTINGS_FIELDS})
+    return SnippetSettingsOut(**{k: values[k] for k in snippet_admin.SETTINGS_FIELDS},
+                              ai_available=app_settings.ai_enabled)
 
 
 @router.get("/projects/{project_id}/snippet/settings", response_model=SnippetSettingsOut)
@@ -316,6 +321,16 @@ def patch_snippet_settings(
             after["caption_font"] = snippet_admin.clean_caption_font(
                 body.caption_font, label="caption_font"
             )
+        if "ai_judge" in given:
+            if body.ai_judge is None:
+                raise SnippetAdminError("ai_judge must be true or false.")
+            after["ai_judge"] = body.ai_judge
+        if "clip_directions" in given:
+            directions = (body.clip_directions or "").strip()
+            if len(directions) > DIRECTIONS_MAX_CHARS:
+                raise SnippetAdminError(
+                    f"clip_directions may be at most {DIRECTIONS_MAX_CHARS} characters.")
+            after["clip_directions"] = directions or None
     except SnippetAdminError as exc:
         db.rollback()
         raise _unprocessable(exc) from None
@@ -323,6 +338,22 @@ def patch_snippet_settings(
         snippet_admin.write_settings(db, project_id, after)
         db.commit()
     return _settings_out(after)
+
+
+@router.get("/projects/{project_id}/snippet/ai", response_model=SnippetAiStatusOut)
+def get_snippet_ai_status(
+    project_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """How many of the project's transcripts the local AI has worked through."""
+    _require_owner(db, project_id, current_user)
+    _require_enabled(db, project_id)
+    if not app_settings.ai_enabled:
+        return SnippetAiStatusOut(available=False)
+    from ..tasks.ai_tasks import project_progress
+
+    return SnippetAiStatusOut(available=True, **project_progress(db, project_id))
 
 
 @router.post("/projects/{project_id}/snippet/process", response_model=SnippetProcessOut)

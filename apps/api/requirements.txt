@@ -85,6 +85,11 @@ sherpa-onnx==2.0.4
 # Imported directly by services/diarizer.py; faster-whisper brings it anyway.
 numpy>=1.26,<3
 
+# Vector maths for search by meaning (services/ai_search.py). Already in the
+# image through ctranslate2 and onnxruntime; declared because our own code now
+# imports it. A range, so those two keep deciding the exact version.
+numpy>=1.26,<3
+
 # Poster thumbnails (§19c). Project posters were stored exactly as
 # uploaded -- up to 10MB of full-resolution original -- and then fetched
 # in full to render a 32px table icon and a grid of small cards. This is
