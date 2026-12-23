@@ -676,6 +676,9 @@ def update_share_link(
         and bool(link.allowed_download_variants)
     )
 
+    # An archive built while versions were on may hold older ones.
+    versions_hidden = updates.get("show_versions") is False and bool(link.show_versions)
+
     for key, value in updates.items():
         setattr(link, key, value)
 
@@ -686,7 +689,7 @@ def update_share_link(
     db.commit()
     db.refresh(link)
 
-    if turning_off or downloads_revoked:
+    if turning_off or downloads_revoked or versions_hidden:
         _purge_link_zips(link.id)
 
     # Same rule as /details: an editor may change the passphrase but is not
@@ -2075,6 +2078,8 @@ def get_share_export_status(
     # finished export of a version that is no longer in the link.
     if not live_version(db, asset_id, version_id):
         raise HTTPException(status_code=404, detail="Not found")
+    if not link.show_versions:
+        _viewable_version(db, link, asset_id, version_id)
 
     export_key = f"lut-exports/{asset.project_id}/{asset_id}/{version_id}/{export_id}.mp4"
     try:
@@ -2127,6 +2132,12 @@ def _resolve_zip_selection(db, *, items, variant, link, root_folder_id, allowed_
                 )
                 .first()
             )
+            # A link with versions off packs the latest version only; an older
+            # id is answered like any other the viewer may not have.
+            if version is not None and link is not None and not link.show_versions:
+                latest = zx.latest_ready_version(db, asset.id)
+                if latest is None or latest.id != version.id:
+                    version = None
             if version is None:
                 # A version that does not belong to this asset is a
                 # mismatched request, not a reason to silently serve a
@@ -2540,6 +2551,10 @@ def get_share_zip_options(
             if not item.version_id
             else live_version(db, asset.id, item.version_id)
         )
+        if version and item.version_id and not link.show_versions:
+            latest = zx.latest_ready_version(db, asset.id)
+            if not latest or latest.id != version.id:
+                version = None
         if not version:
             continue
         mf = db.query(MediaFile).filter(MediaFile.version_id == version.id).first()

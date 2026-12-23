@@ -32,8 +32,12 @@ import threading
 import uuid
 from datetime import datetime, timezone
 
+import bcrypt
 import pytest
 from unittest.mock import MagicMock, patch
+
+from apps.api.models.comment import Comment
+from apps.api.models.share import SharePermission, ShareLink
 
 from .fake_multipart_store import FakeMultipartStore
 from .version_world_239 import (
@@ -680,6 +684,77 @@ class TestReadPaths:
             assert client.get(url).status_code == 404, url
         assert [c["body"] for c in client.get(f"/share/{token}/comments").json()] == ["a note on v3"]
         assert client.get(f"/share/{token}/stream/{clip.id}?version_id={v3.id}").status_code == 200
+
+    def test_versions_off_holds_on_every_direct_call(self, client, world):
+        link = world["link"]
+        link.show_versions = False
+        link.allowed_download_variants = ["raw", "proxy_1080p"]
+        world["session"].commit()
+        token, clip = link.token, world["clip"]
+        v2, v3 = (world["versions"][("clip", n)] for n in (2, 3))
+        old_note = next(
+            c for c in world["session"].query(Comment).filter(Comment.version_id == v2.id)
+        )
+        guest = {"asset_id": str(clip.id), "guest_name": "Pat", "guest_email": "pat@ff239.test", "body": "hi"}
+        items = {"items": [{"asset_id": str(clip.id), "version_id": str(v2.id)}], "variant": "raw"}
+
+        assert client.get(f"/share/{token}/stream/{clip.id}?download=true&version_id={v2.id}").status_code == 404
+        assert client.post(f"/share/{token}/export/{clip.id}?variant=proxy_1080p&version_id={v2.id}").status_code == 404
+        assert client.get(
+            f"/share/{token}/export/{clip.id}/{uuid.uuid4()}?version_id={v2.id}&variant=proxy_1080p"
+        ).status_code == 404
+        assert client.post(f"/share/{token}/zip", json=items).status_code == 400
+        for extra in ({"version_id": str(v2.id)}, {"parent_id": str(old_note.id)}):
+            assert client.post(f"/share/{token}/comment", json={**guest, **extra}).status_code == 400, extra
+        posted = client.post(f"/share/{token}/comment", json={**guest, "version_id": str(v3.id)})
+        assert posted.status_code == 201, posted.text
+
+    def test_a_comment_lands_on_the_version_being_viewed(self, client, world):
+        token, clip = world["link"].token, world["clip"]
+        v1 = world["versions"][("clip", 1)]
+        r = client.post(f"/share/{token}/comment", json={
+            "asset_id": str(clip.id), "version_id": str(v1.id), "body": "on v1",
+            "guest_name": "Pat", "guest_email": "pat@ff239.test",
+        })
+        assert r.status_code == 201, r.text
+        row = world["session"].query(Comment).filter(Comment.body == "on v1").one()
+        assert row.version_id == v1.id
+
+    def test_hidden_comments_stay_hidden_for_every_version(self, client, world):
+        link = world["link"]
+        link.permission = SharePermission.view
+        link.show_comments = False
+        world["session"].commit()
+        for query in ("", *(f"?version_id={world['versions'][('clip', n)].id}" for n in (1, 2, 3))):
+            r = client.get(f"/share/{link.token}/comments{query}")
+            assert r.status_code == 200 and r.json() == [], query
+
+    @pytest.mark.parametrize("name", ["folder_link", "password_folder_link"])
+    def test_a_foreign_version_is_refused_on_folder_and_password_links(self, client, world, name):
+        session, clip = world["session"], world["clip"]
+        owner = world["owner"]
+        link = ShareLink(
+            token=f"ff-{name}", folder_id=clip.folder_id, created_by=owner.id,
+            permission=SharePermission.comment, allowed_download_variants=["raw"],
+            password_hash=bcrypt.hashpw(b"pw", bcrypt.gensalt()).decode() if name.startswith("password") else None,
+        )
+        session.add(link)
+        session.commit()
+        query = ""
+        if link.password_hash:
+            assert client.get(f"/share/{link.token}/versions/{clip.id}").status_code == 403
+            query = "&share_session=" + client.get(f"/share/{link.token}?password=pw").json()["share_session"]
+        foreign = world["versions"][("foreign", 1)]
+        for url in (
+            f"/share/{link.token}/comments?asset_id={clip.id}&version_id={foreign.id}",
+            f"/share/{link.token}/stream/{clip.id}?version_id={foreign.id}",
+        ):
+            assert client.get(url + query).status_code == 404, url
+        r = client.post(f"/share/{link.token}/comment?x=1{query}", json={
+            "asset_id": str(clip.id), "version_id": str(foreign.id), "body": "x",
+            "guest_name": "Pat", "guest_email": "pat@ff239.test",
+        })
+        assert r.status_code == 400, r.text
 
     def test_a_share_link_refuses_another_assets_version(self, client, world):
         token, clip = world["link"].token, world["clip"]

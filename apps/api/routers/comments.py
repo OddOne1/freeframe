@@ -848,6 +848,10 @@ def list_share_comments(
         return []
     asset = validate_asset_in_share(db, link, target_asset_id)
 
+    # Hiding comments is decided here, not only by the page leaving the panel out.
+    if not link.show_comments:
+        return []
+
     latest = latest_ready_version(db, asset.id)
     shown_id = latest.id if latest else None
     if version_id is not None and version_id != shown_id:
@@ -953,6 +957,14 @@ def guest_comment(
         ).first()
         if not owned:
             raise HTTPException(status_code=400, detail="Invalid comment target")
+
+    # With versions off, only the latest version can be written to: a named
+    # version, or a parent comment, on an older one is not available here.
+    if not link.show_versions:
+        latest = latest_ready_version(db, asset.id)
+        for named in (version_id, parent.version_id if parent else None):
+            if named and (not latest or named != latest.id):
+                raise HTTPException(status_code=400, detail="Invalid comment target")
 
     if parent:
         # A reply belongs to the same version as what it answers.
