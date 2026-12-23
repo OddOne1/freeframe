@@ -1259,6 +1259,17 @@ export interface TranscriptSegment {
   start: number
   end: number
   text: string
+  /** Which voice of the file, 0-based; null when voices were not recognised. */
+  voice?: number | null
+  /** The person's name once given, else "Speaker N"; null when unknown. */
+  speaker?: string | null
+}
+
+/** One person heard in a file. `name` is null until somebody gives one. */
+export interface TranscriptVoice {
+  voice: number
+  name: string | null
+  label: string
 }
 
 /** Mirrors TranscriptResponse in apps/api/schemas/asset.py. `segments` is
@@ -1275,6 +1286,11 @@ export interface TranscriptResponse {
   captions_url: string | null
   text: string
   segments: TranscriptSegment[]
+  voices?: TranscriptVoice[]
+  /** Names already used in the project. */
+  known_speakers?: string[]
+  /** A finished transcript from before voices, on a server that can add them. */
+  can_recognise_speakers?: boolean
 }
 
 /** Mirrors TranscriptionToggleResponse in apps/api/schemas/asset.py. */

@@ -366,6 +366,16 @@ class Settings(BaseSettings):
     # download it. Applies to every transcription, not only SocialSnippet.
     whisper_offline: bool = False
 
+    # Speaker recognition, for every transcript (services/diarizer.py). The
+    # models are baked into the Docker images; without them (a bare checkout)
+    # transcripts are made as usual, just without speakers.
+    speaker_recognition: bool = True
+    speaker_models_dir: str = "/opt/speaker-models"
+    speaker_recognition_threads: int = 4
+    # Higher = voices are joined more readily, so fewer speakers are found.
+    # Measured best of 0.5 / 0.7 / 0.9 with the shipped models.
+    speaker_cluster_threshold: float = 0.7
+
     # SocialSnippet transcription (tasks/transcribe_tasks.py, the per-track
     # pipeline). Used ONLY for assets inside a SocialSnippet-enabled
     # project's source folder; every other asset keeps whisper_model_size

@@ -78,6 +78,12 @@ faster-whisper==1.0.3
 huggingface-hub>=0.24,<1.0
 # §246 — patch bump within 2.32.x (2.32.4 fixed a netrc credential leak).
 requests==2.32.5
+# Speaker recognition in transcripts (services/diarizer.py). Apache-2.0, CPU
+# only, no torch; carries its own onnxruntime, separate from the one
+# faster-whisper uses. Its two models are downloaded by the Dockerfiles.
+sherpa-onnx==2.0.4
+# Imported directly by services/diarizer.py; faster-whisper brings it anyway.
+numpy>=1.26,<3
 
 # Vector maths for search by meaning (services/ai_search.py). Already in the
 # image through ctranslate2 and onnxruntime; declared because our own code now

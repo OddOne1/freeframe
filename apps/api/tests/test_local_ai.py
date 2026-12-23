@@ -265,6 +265,41 @@ def test_search_finds_the_meaning_below_the_words(pg, world, ai, tasks, api):
                    for n, a in enumerate(spans) for b in spans[n + 1:])
 
 
+def test_voices_of_one_track_are_indexed_apart_and_stay_so_once_named(pg, world, ai, tasks):
+    from apps.api.models.ai import TranscriptChunk
+
+    first, second = world.alpha_segments[:2]
+    first.speaker_id = second.speaker_id = None
+    first.voice_index, second.voice_index = 0, 1
+    second.track_index = first.track_index
+    pg.commit()
+
+    def texts():
+        index_all(pg, tasks)
+        rows = pg.query(TranscriptChunk).filter_by(media_file_id=first.media_file_id)
+        return [c.text for c in rows]
+
+    for text in (first.text_current, second.text_current):
+        assert any(text in t for t in texts())
+    assert not any(first.text_current in t and second.text_current in t for t in texts())
+    # Naming both voices alike joins nothing: they stay two voices.
+    first.speaker_id = second.speaker_id = world.ben.id
+    pg.commit()
+    assert not any(first.text_current in t and second.text_current in t for t in texts())
+
+
+def test_an_ordinary_transcript_is_not_a_socialsnippet_result(pg, world, ai, tasks, api):
+    from apps.api.models.snippet import SnippetJob, SnippetJobStatus
+
+    index_all(pg, tasks)
+    assert _search(api, world, world.viewer, q="lava")
+    pg.query(SnippetJob).filter_by(media_file_id=world.beta_mf.id).delete()
+    pg.add(SnippetJob(media_file_id=world.beta_mf.id, stage="general:persist",
+                      status=SnippetJobStatus.done))
+    pg.commit()
+    assert _search(api, world, world.viewer, q="lava") == []
+
+
 def test_a_stored_clip_is_shown_instead_of_the_passage_it_covers(pg, world, ai, tasks, api):
     index_all(pg, tasks)
     # SC is 3 s of a longer passage about ice: too little of it to stand in.
