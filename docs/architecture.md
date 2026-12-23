@@ -125,6 +125,23 @@ Reviewer approves / rejects ──▶ SSE: approval_updated
 
 ---
 
+## Transcripts and speakers
+
+Runs on the `transcription` queue after an upload is ready, entirely on the CPU of this server:
+
+1. Each audio track is extracted and transcribed with faster-whisper, with word times. Copies of a track and silent tracks are skipped.
+2. Words one microphone only picked up from another are removed.
+3. Speaker recognition (sherpa-onnx with pyannote segmentation 3.0, MIT, and 3D-Speaker CAM++, Apache-2.0) says which voice speaks each word, per track, and matches the same voice across tracks. Voice fingerprints are never stored.
+4. `transcript_segments` gets one row per turn with `voice_index` (the voice within the file) and, once somebody names it, `speaker_id`. `transcript.json` and `captions.vtt` are written beside the media.
+
+Older files get speakers from the **Find speakers** button in the transcript panel, or in bulk:
+
+```bash
+docker compose exec api python -m apps.api.scripts.recognise_speakers --all --dry-run
+```
+
+---
+
 ## Permission Model
 
 Permissions are layered. Each level inherits downward:

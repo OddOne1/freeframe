@@ -48,7 +48,7 @@ from ..models.asset import (
 from ..models.folder import Folder
 from ..models.snippet import (
     Snippet, SnippetHiddenAsset, SnippetJob, SnippetJobStatus, SnippetSpeaker, SnippetStatus,
-    SnippetTrackSpeaker, TranscriptSegment,
+    SnippetTrackSpeaker, TranscriptSegment, general_stage_clause, general_transcript_clause,
 )
 from . import snippet_admin
 from .search import LIKE_ESCAPE, like_contains
@@ -59,6 +59,8 @@ from .snippet_transcribe import folder_in_scope
 #: and boto3 for two strings. tests/test_snippet_files.py compares them.
 STORE_STAGE = "store"
 DETECT_STAGE = "detect"
+#: ...and SNIPPET_STAGE_SPEAKERS. Neither undoes a finished transcript.
+SPEAKERS_STAGE = "speakers"
 
 #: GET /snippet/files?hidden=...
 HIDDEN_MODES = ("exclude", "include", "only")
@@ -102,7 +104,7 @@ def derive_status(transcription_status, jobs: Iterable[JobView],
        queue. The price is that a file whose worker is between two stages
        (milliseconds), or reloading finished stages on a resume (seconds),
        reads `queued` for that moment.
-    3. A stage other than detect failed: `failed`, with that stage's error.
+    3. A stage other than detect or speakers failed: `failed`, with that stage's error.
        This includes a run the task refused because a person edited the
        transcript; the old transcript is still there, and the error says why.
     4. `transcription_status` is `failed` with no failed stage (the task
@@ -121,7 +123,7 @@ def derive_status(transcription_status, jobs: Iterable[JobView],
         retrying = any(j.status == SnippetJobStatus.failed for j in jobs)
         return (RUNNING if retrying else QUEUED), None
     failed = [j for j in jobs if j.status == SnippetJobStatus.failed]
-    pipeline_failed = [j for j in failed if j.stage != DETECT_STAGE]
+    pipeline_failed = [j for j in failed if j.stage not in (DETECT_STAGE, SPEAKERS_STAGE)]
     if pipeline_failed:
         latest = max(pipeline_failed, key=lambda j: _utc(j.updated_at))
         return FAILED, latest.error or f"The {latest.stage} stage failed."
@@ -132,6 +134,9 @@ def derive_status(transcription_status, jobs: Iterable[JobView],
         detect_failed = [j for j in failed if j.stage == DETECT_STAGE]
         if detect_failed:
             return DONE, "Clip detection failed: " + (detect_failed[0].error or "no message")
+        speakers_failed = [j for j in failed if j.stage == SPEAKERS_STAGE]
+        if speakers_failed:
+            return DONE, "Speaker recognition failed: " + (speakers_failed[0].error or "no message")
         return DONE, None
     return NOT_PROCESSED, None
 
@@ -276,7 +281,8 @@ def list_files(db, project_id, source_folder_id, q: Optional[str], page: int,
         for mf_id, track, n in (
             db.query(TranscriptSegment.media_file_id, TranscriptSegment.track_index,
                      func.count(TranscriptSegment.id))
-            .filter(TranscriptSegment.media_file_id.in_(mf_ids), TranscriptSegment.live_clause())
+            .filter(TranscriptSegment.media_file_id.in_(mf_ids), TranscriptSegment.live_clause(),
+                    ~general_transcript_clause(TranscriptSegment.media_file_id))
             .group_by(TranscriptSegment.media_file_id, TranscriptSegment.track_index)
             .all()
         ):
@@ -294,7 +300,8 @@ def list_files(db, project_id, source_folder_id, q: Optional[str], page: int,
         for mf_id, stage, status, error, updated_at in (
             db.query(SnippetJob.media_file_id, SnippetJob.stage, SnippetJob.status,
                      SnippetJob.error, SnippetJob.updated_at)
-            .filter(SnippetJob.media_file_id.in_(mf_ids), SnippetJob.live_clause())
+            .filter(SnippetJob.media_file_id.in_(mf_ids), SnippetJob.live_clause(),
+                    ~general_stage_clause(SnippetJob.stage))
             .all()
         ):
             jobs.setdefault(mf_id, []).append(JobView(stage, status, error, updated_at))

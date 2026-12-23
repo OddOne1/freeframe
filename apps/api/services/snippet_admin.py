@@ -22,7 +22,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from sqlalchemy import delete, func, null
+from sqlalchemy import delete, func, null, select
 from sqlalchemy.dialects import postgresql, sqlite
 
 from ..models.asset import (
@@ -30,9 +30,11 @@ from ..models.asset import (
 )
 from ..models.snippet import (
     EXPORT_ASPECTS, SnippetHiddenAsset, SnippetJob, SnippetJobStatus, SnippetProjectSettings,
-    SnippetSpeaker, SnippetTrackSpeaker, TranscriptSegment,
+    SnippetSpeaker, SnippetTrackSpeaker, TranscriptSegment, general_stage_clause,
+    has_general_transcript,
 )
 from .snippet_transcribe import NO_SPEECH, select_tracks
+from .speaker_voices import main_voice
 
 #: tasks/transcribe_tasks.py's `snippet_track_stage(N)` is this plus N.
 #: Repeated rather than imported: importing the tasks module pulls in
@@ -90,6 +92,24 @@ def find_or_create_speaker(db, project_id, name: str, created_by=None,
     return speaker, True
 
 
+def name_voice(db, media_file, voice: int, speaker) -> int:
+    """Give one voice of a file its name (`speaker` None takes it away).
+
+    Every segment of the voice, on every track. Naming two voices the same is
+    how a person joins one the recognition split in two. Returns the number
+    of segments; 0 means the file has no such voice. Does not commit.
+    """
+    count = (
+        db.query(TranscriptSegment)
+        .filter(TranscriptSegment.media_file_id == media_file.id,
+                TranscriptSegment.voice_index == voice)
+        .update({TranscriptSegment.speaker_id: speaker.id if speaker is not None else None},
+                synchronize_session=False)
+    )
+    db.flush()
+    return count
+
+
 # ── Tracks ─────────────────────────────────────────────────────────────────
 
 
@@ -112,8 +132,10 @@ def assign_track_speaker(db, media_file, track: int, speaker, label: str = "--tr
     """Map one audio track to `speaker` and relabel its existing segments.
 
     Replaces any earlier mapping of the track. Segments already transcribed
-    on it get the new speaker (speaker only; text untouched). Which tracks
-    are transcribed changes only on the next run. Does not commit.
+    on it get the new speaker (speaker only; text untouched) -- all of them
+    when voices were not recognised, else those of the track's main voice:
+    "this microphone is Anna" does not make the person next to her Anna too.
+    Which tracks are transcribed changes only on the next run. Does not commit.
     """
     if track < 0:
         raise SnippetAdminError(f"{label} must be 0 or more.")
@@ -134,10 +156,25 @@ def assign_track_speaker(db, media_file, track: int, speaker, label: str = "--tr
     else:
         row.speaker_id = speaker.id
 
+    on_track = [TranscriptSegment.media_file_id == media_file.id,
+                TranscriptSegment.track_index == track]
+    voice = main_voice([
+        {"voice": v, "start": start, "end": end} for v, start, end in
+        db.query(TranscriptSegment.voice_index, TranscriptSegment.start_ms,
+                 TranscriptSegment.end_ms).filter(*on_track).all()
+    ])
+    if voice is not None:
+        # This voice, here and on every track that is not somebody else's.
+        others = select(SnippetTrackSpeaker.track_index).where(
+            SnippetTrackSpeaker.media_file_id == media_file.id,
+            SnippetTrackSpeaker.track_index != track,
+        )
+        on_track = [TranscriptSegment.media_file_id == media_file.id,
+                    TranscriptSegment.voice_index == voice,
+                    TranscriptSegment.track_index.not_in(others)]
     relabelled = (
         db.query(TranscriptSegment)
-        .filter(TranscriptSegment.media_file_id == media_file.id,
-                TranscriptSegment.track_index == track)
+        .filter(*on_track)
         .update({TranscriptSegment.speaker_id: speaker.id}, synchronize_session=False)
     )
     db.flush()
@@ -382,6 +419,8 @@ def _has_transcript(db, media_file_id) -> bool:
         .filter(TranscriptSegment.media_file_id == media_file_id)
         .first()
         is not None
+        # An ordinary transcript is not SocialSnippet's: its model, no clips.
+        and not has_general_transcript(db, media_file_id)
     )
 
 
@@ -396,7 +435,8 @@ def _run_unfinished(db, media_file) -> bool:
     return (
         db.query(SnippetJob.id)
         .filter(SnippetJob.media_file_id == media_file.id,
-                SnippetJob.status != SnippetJobStatus.done)
+                SnippetJob.status != SnippetJobStatus.done,
+                ~general_stage_clause(SnippetJob.stage))
         .first()
         is not None
     )

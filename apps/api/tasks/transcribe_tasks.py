@@ -12,12 +12,12 @@ never waits on a transcript. Failure here is recorded on
 MediaFile.transcription_status and surfaced over SSE, and leaves the asset
 perfectly playable.
 
-SocialSnippet projects take a second path through the same task (see
-"SocialSnippet pipeline" below): one Whisper pass per audio track with word
-timestamps, the track deciding the speaker, a level gate against
-microphone bleed, and every stage recorded in snippet_jobs so a retry
-resumes where the last attempt stopped. Every other asset takes the
-original path, unchanged.
+Every file takes the same pipeline (see "The pipeline" below): one Whisper
+pass per audio track with word timestamps, a level gate against microphone
+bleed, speaker recognition over all tracks, and every stage recorded in
+snippet_jobs so a retry resumes where the last attempt stopped. Files in a
+SocialSnippet source folder run it with a larger model and get clip
+suggestions at the end; see `Profile` for all the differences.
 """
 
 import json
@@ -27,10 +27,11 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from botocore.exceptions import ClientError
-from sqlalchemy import insert, select
+from sqlalchemy import insert, not_, select
 from sqlalchemy.exc import IntegrityError
 
 from .celery_app import celery_app
@@ -39,15 +40,20 @@ from ..models.asset import Asset, AssetVersion, MediaFile, TranscriptionStatus
 from ..models.folder import Folder
 from ..models.project import Project
 from ..models.snippet import (
-    SegmentStatus, Snippet, SnippetJob, SnippetJobStatus, SnippetProjectSettings,
+    GENERAL_STAGE_PREFIX, SegmentStatus, Snippet, SnippetJob, SnippetJobStatus, SnippetProjectSettings,
     SnippetSpeaker, SnippetStatus, SnippetTrackSpeaker, TranscriptSegment, TranscriptWord,
-    media_file_is_hidden,
+    general_stage_clause, has_general_transcript, media_file_is_hidden,
 )
 from ..services.snippet_detect import detect_snippets, drop_overlapping
+from ..services import diarizer
+from ..services.speaker_voices import (
+    label_words, main_voice, match_voices, number_by_appearance, speech_by_voice, split_segments,
+)
 from ..services.snippet_transcribe import (
     NO_SPEECH, NO_SPEECH_FOUND, audio_streams_from_ffprobe, build_initial_prompt,
-    combined_segments, dominant_language, folder_in_scope, gate_words_by_track,
-    has_speech_level, is_whisper_no_speech_error, rms_profile, select_tracks,
+    combined_segments, dominant_language, drop_repeated_words, folder_in_scope,
+    gate_words_by_track, has_speech_level, is_same_signal, is_whisper_no_speech_error,
+    rms_profile, select_general_tracks, select_tracks,
 )
 from ..services.storage_prefix import prefix_for_project
 from ..services.s3_service import get_s3_client, put_object
@@ -72,8 +78,8 @@ _model_key = None
 def _get_model(size: str | None = None, cpu_threads: int | None = None):
     """The resident model, loading it if the wanted one is not loaded.
 
-    With no arguments: exactly the model the original path always used
-    (WHISPER_MODEL_SIZE, faster-whisper's own thread default).
+    With no arguments: the model of ordinary files (WHISPER_MODEL_SIZE,
+    faster-whisper's own thread default).
     """
     global _model, _model_key
     size = size or settings.whisper_model_size
@@ -138,36 +144,29 @@ def _build_vtt(segments: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _extract_audio(input_path: str, output_path: str) -> None:
-    """Extract mono 16 kHz PCM -- what Whisper resamples to internally
-    anyway. Doing it up front with ffmpeg keeps a multi-GB source video from
-    being decoded into memory by the model loader, and works uniformly for
-    video containers and bare audio files.
-    """
-    subprocess.run(
-        [
-            "ffmpeg", "-y", "-i", input_path,
-            "-vn", "-ac", "1", "-ar", "16000",
-            "-c:a", "pcm_s16le", "-f", "wav",
-            output_path,
-        ],
-        check=True,
-        capture_output=True,
-    )
-
-
-# ── SocialSnippet pipeline ───────────────────────────────────────────────────
+# ── The pipeline ─────────────────────────────────────────────────────────────
 #
 # Stages, each one row in snippet_jobs (unique per media file + stage):
 #
 #   plan                 which audio tracks to transcribe      -> snippet/plan.json
 #   transcribe:track{N}  one Whisper pass over track N         -> snippet/raw_track_{N}.json
 #   gate                 drop words that are another mic's bleed -> snippet/gated.json
+#   speakers             which voice says each word, over all tracks -> snippet/speakers.json
 #   store                transcript_segments + transcript_words, transcript.json,
 #                        captions.vtt, MediaFile columns
 #   detect               `snippets` rows from the stored transcript, no model
 #
-# `detect` is the one stage whose failure does NOT fail the transcription:
+# (Shown for SocialSnippet. An ordinary file's stages are called
+# "general:plan" and so on, its files are under transcript/ instead of
+# snippet/, and it has no detect stage. The two sets of rows never coexist:
+# a run first removes the other kind's, so the rows a file has also say
+# which kind its transcript is -- models/snippet.has_general_transcript.)
+#
+# `speakers` never fails the transcription either: without it the transcript
+# is stored with no voices, exactly as before voices existed. It has no row
+# at all when recognition is switched off or its models are not installed.
+#
+# `detect` does NOT fail the transcription when it fails:
 # the transcript is already stored and useful by then, and a clip suggester
 # that cannot suggest is not a reason to mark a good transcript failed. Its
 # error is recorded on its own snippet_jobs row and the task carries on.
@@ -202,6 +201,7 @@ def _extract_audio(input_path: str, output_path: str) -> None:
 
 SNIPPET_STAGE_PLAN = "plan"
 SNIPPET_STAGE_GATE = "gate"
+SNIPPET_STAGE_SPEAKERS = "speakers"
 SNIPPET_STAGE_STORE = "store"
 SNIPPET_STAGE_DETECT = "detect"
 #: The note on a detect stage that did not run because the file is hidden.
@@ -209,6 +209,46 @@ DETECT_SKIPPED_HIDDEN = "skipped: the file is hidden from SocialSnippet"
 #: RMS frame length for the bleed gate. 100 ms resolves single words (most
 #: are 200-600 ms long) while keeping a two-hour profile at 72,000 values.
 SNIPPET_RMS_FRAME_MS = 100
+
+
+@dataclass(frozen=True)
+class Profile:
+    """What differs between a SocialSnippet file and every other file."""
+
+    #: Put before every stage name in snippet_jobs.
+    stage_prefix: str
+    #: Where the stages keep their output, below the version's prefix.
+    folder: str
+    #: Names of settings: which Whisper model, and its thread count.
+    model_setting: str
+    threads_setting: str | None
+    #: SocialSnippet only: the speaker names as a Whisper prompt, and clips.
+    prompt: bool
+    detect: bool
+    #: Ordinary files only. Their tracks were not laid out for transcription:
+    #: a camera writes one microphone to several tracks, a master carries
+    #: other languages. SocialSnippet's choice of tracks is the person's.
+    pick_tracks: bool
+
+    @property
+    def model_size(self) -> str:
+        return getattr(settings, self.model_setting)
+
+    @property
+    def cpu_threads(self) -> int | None:
+        return getattr(settings, self.threads_setting) if self.threads_setting else None
+
+
+SNIPPET = Profile(stage_prefix="", folder="snippet",
+                  model_setting="snippet_whisper_model_size",
+                  threads_setting="snippet_whisper_cpu_threads",
+                  prompt=True, detect=True, pick_tracks=False)
+GENERAL = Profile(stage_prefix=GENERAL_STAGE_PREFIX, folder="transcript",
+                  model_setting="whisper_model_size", threads_setting=None,
+                  prompt=False, detect=False, pick_tracks=True)
+
+#: How much of the progress bar transcribing gets when speakers follow it.
+TRANSCRIBE_SHARE = 0.9
 
 
 def snippet_track_stage(audio_index: int) -> str:
@@ -239,7 +279,10 @@ class _FfmpegError(RuntimeError):
 #               ConnectionError), timeouts (TimeoutError,
 #               subprocess.TimeoutExpired), ffmpeg/ffprobe exiting non-zero
 #               (_FfmpegError, CalledProcessError: a truncated read, a full
-#               disk), the database connection dropping (OperationalError),
+#               disk), the database connection dropping (OperationalError)
+#               or a transaction that had already failed (InternalError),
+#               the Whisper model's download (requests' errors, and the
+#               hub's "not cached and not reachable"),
 #               out of memory (MemoryError, or a RuntimeError saying so --
 #               how CTranslate2 reports a failed allocation)
 #   everything  deterministic: ValueError, KeyError, TypeError, validation,
@@ -256,7 +299,8 @@ _OOM_MARKERS = ("out of memory", "bad_alloc", "cannot allocate memory")
 
 def _is_transient(exc: BaseException) -> bool:
     from botocore.exceptions import BotoCoreError
-    from sqlalchemy.exc import OperationalError
+    from requests.exceptions import RequestException
+    from sqlalchemy.exc import InternalError, OperationalError
 
     if isinstance(exc, ClientError):
         code = str((exc.response or {}).get("Error", {}).get("Code", ""))
@@ -264,7 +308,10 @@ def _is_transient(exc: BaseException) -> bool:
                             "AccessDenied", "403", "InvalidAccessKeyId")
     if isinstance(exc, (BotoCoreError, ConnectionError, TimeoutError,
                         subprocess.TimeoutExpired, subprocess.CalledProcessError,
-                        _FfmpegError, OperationalError, MemoryError)):
+                        _FfmpegError, OperationalError, InternalError, MemoryError,
+                        RequestException)):
+        return True
+    if type(exc).__name__ == "LocalEntryNotFoundError":   # huggingface_hub's
         return True
     if type(exc) is RuntimeError:
         message = str(exc).lower()
@@ -422,16 +469,21 @@ class _LazySource:
         if self._path is None:
             suffix = os.path.splitext(self._key)[1] or ".media"
             path = os.path.join(self._workdir, f"original{suffix}")
-            logger.info("SocialSnippet: fetching source %s", self._key)
+            logger.info("Transcription: fetching source %s", self._key)
             self._s3.download_file(settings.s3_bucket, self._key, path)
             self._path = path
         return self._path
 
 
 class _TrackProgress:
-    """transcription_progress as the average across tracks, whole percents only."""
+    """transcription_progress as the average across tracks, whole percents only.
 
-    def __init__(self, db, media_file, project_id, asset_id, version_id, tracks):
+    `share` is the part of the bar the tracks fill; `speakers` fills the rest.
+    """
+
+    def __init__(self, db, media_file, project_id, asset_id, version_id, tracks, share=1.0):
+        self._share = share
+        self._speakers = 0.0
         self._db, self._media_file = db, media_file
         self._project_id, self._asset_id, self._version_id = project_id, asset_id, version_id
         self._fractions = {t: 0.0 for t in tracks}
@@ -439,7 +491,15 @@ class _TrackProgress:
 
     def update(self, track, fraction: float) -> None:
         self._fractions[track] = max(0.0, min(1.0, fraction))
-        pct = int(sum(self._fractions.values()) / max(1, len(self._fractions)) * 100)
+        self._report()
+
+    def speakers(self, fraction: float) -> None:
+        self._speakers = max(0.0, min(1.0, fraction))
+        self._report()
+
+    def _report(self) -> None:
+        done = sum(self._fractions.values()) / max(1, len(self._fractions))
+        pct = int((done * self._share + self._speakers * (1.0 - self._share)) * 100 + 1e-6)
         pct = max(0, min(100, pct))
         if self._last == pct:
             return
@@ -485,7 +545,21 @@ def _refusal_message(count: int) -> str:
     )
 
 
-def _stage_plan(db, s3, media_file_id, technical_metadata, source, plan_key, force: bool):
+def _outdate(db, media_file_id, profile, *stages) -> None:
+    """A stage is running again: what was made from its old output is not done.
+
+    Said in the database, at once, so that a worker killed on the way cannot
+    leave a later stage looking finished to the run that picks the job up.
+    """
+    db.query(SnippetJob).filter(
+        SnippetJob.media_file_id == media_file_id,
+        SnippetJob.stage.in_([profile.stage_prefix + s for s in stages]),
+        SnippetJob.status == SnippetJobStatus.done,
+    ).update({SnippetJob.status: SnippetJobStatus.pending}, synchronize_session=False)
+    db.commit()
+
+
+def _stage_plan(db, s3, media_file_id, technical_metadata, source, plan_key, profile, force: bool):
     """(plan, ran). `ran` is True when the track choice was (re)made.
 
     A done plan is reused, but its track choice is checked against the
@@ -498,16 +572,19 @@ def _stage_plan(db, s3, media_file_id, technical_metadata, source, plan_key, for
         .filter(SnippetTrackSpeaker.media_file_id == media_file_id)
         .all()
     )
-    job = _snippet_job(db, media_file_id, SNIPPET_STAGE_PLAN)
+    choose = select_general_tracks if profile.pick_tracks else select_tracks
+    job = _snippet_job(db, media_file_id, profile.stage_prefix + SNIPPET_STAGE_PLAN)
     stored_streams = None
     if job.status == SnippetJobStatus.done and not force:
         plan = _s3_get_json(s3, plan_key)
         if plan is not None:
-            tracks, _reason = select_tracks(plan.get("audio_streams"), mapped)
+            tracks, _reason = choose(plan.get("audio_streams"), mapped)
             if [int(t) for t in plan["tracks"]] == tracks:
                 return plan, False
             stored_streams = (plan.get("audio_streams"), plan.get("streams_from"))
     _job_start(db, job)
+    _outdate(db, media_file_id, profile,
+             SNIPPET_STAGE_GATE, SNIPPET_STAGE_SPEAKERS, SNIPPET_STAGE_STORE)
 
     if stored_streams is not None:
         streams, streams_from = stored_streams
@@ -520,7 +597,7 @@ def _stage_plan(db, s3, media_file_id, technical_metadata, source, plan_key, for
         streams = audio_streams_from_ffprobe(_ffprobe_streams(source.path()))
         streams_from = "ffprobe"
 
-    tracks, reason = select_tracks(streams, mapped)
+    tracks, reason = choose(streams, mapped)
     if not tracks:
         raise _SnippetFatal("This file has no audio track to transcribe.")
     if mapped:
@@ -535,24 +612,32 @@ def _stage_plan(db, s3, media_file_id, technical_metadata, source, plan_key, for
     plan = {"tracks": tracks, "reason": reason, "audio_streams": streams, "streams_from": streams_from}
     _put_json(plan_key, plan)
     _job_done(db, job)
-    logger.info("SocialSnippet media file %s: tracks %s (%s)", media_file_id, tracks, reason)
+    logger.info("Media file %s: tracks %s (%s)", media_file_id, tracks, reason)
     return plan, True
 
 
 def _stage_transcribe_track(db, s3, media_file_id, track, source, workdir, raw_key,
-                            prompt, progress, force: bool):
-    job = _snippet_job(db, media_file_id, snippet_track_stage(track))
+                            prompt, progress, profile, earlier, force: bool):
+    """`earlier` is the output of the tracks before this one: {track: data}."""
+    job = _snippet_job(db, media_file_id, profile.stage_prefix + snippet_track_stage(track))
     if job.status == SnippetJobStatus.done and not force:
         data = _s3_get_json(s3, raw_key)
         if data is not None:
             progress.finish(track)
             return data, False
     _job_start(db, job)
+    _outdate(db, media_file_id, profile,
+             SNIPPET_STAGE_GATE, SNIPPET_STAGE_SPEAKERS, SNIPPET_STAGE_STORE)
 
     wav = os.path.join(workdir, f"track_{track}.wav")
     _extract_track(source.path(), wav, track)
     rms = rms_profile(wav, SNIPPET_RMS_FRAME_MS)
-    size = settings.snippet_whisper_model_size
+    size = profile.model_size
+    copy_of = None
+    if profile.pick_tracks:
+        copy_of = next((t for t, d in sorted(earlier.items())
+                        if not d.get("no_speech")
+                        and is_same_signal(rms, d["rms"]["values"])), None)
 
     segments = []
     info = None
@@ -560,8 +645,12 @@ def _stage_transcribe_track(db, s3, media_file_id, track, source, workdir, raw_k
     if not has_speech_level(rms, SNIPPET_RMS_FRAME_MS):
         # Silent by level: no Whisper pass, and no model load for it.
         no_speech_reason = "level"
+    elif copy_of is not None:
+        # The same recording again (a camera writing one microphone to two
+        # tracks): nothing on it that track `copy_of` does not have.
+        no_speech_reason = "copy"
     else:
-        model = _get_model(size, cpu_threads=settings.snippet_whisper_cpu_threads)
+        model = _get_model(size, cpu_threads=profile.cpu_threads)
         kwargs = {"word_timestamps": True, "vad_filter": True}
         if prompt:
             kwargs["initial_prompt"] = prompt
@@ -603,7 +692,7 @@ def _stage_transcribe_track(db, s3, media_file_id, track, source, workdir, raw_k
     no_speech = no_speech_reason is not None
     data = {
         "track_index": track,
-        "model": None if no_speech_reason == "level" else size,
+        "model": None if no_speech_reason in ("level", "copy") else size,
         "language": None if no_speech else getattr(info, "language", None),
         "language_probability": None if no_speech else getattr(info, "language_probability", None),
         "duration": (getattr(info, "duration", None) if info is not None
@@ -614,40 +703,48 @@ def _stage_transcribe_track(db, s3, media_file_id, track, source, workdir, raw_k
     if no_speech:
         data["no_speech"] = True
         data["no_speech_reason"] = no_speech_reason
+        if copy_of is not None:
+            data["copy_of"] = copy_of
     _put_json(raw_key, data)
     _job_done(db, job, note=NO_SPEECH if no_speech else None)
     progress.finish(track)
-    try:
-        os.unlink(wav)
-    except OSError:
-        pass
+    # The WAV stays in the work directory for the speakers stage, which would
+    # otherwise read the whole original again (about 115 MB per hour and track).
     if no_speech:
-        logger.info("SocialSnippet media file %s track %s: no speech (%s)",
+        logger.info("Media file %s track %s: no speech (%s)",
                     media_file_id, track, no_speech_reason)
     else:
         logger.info(
-            "SocialSnippet media file %s track %s: %d segment(s), language=%s",
+            "Media file %s track %s: %d segment(s), language=%s",
             media_file_id, track, len(segments), data["language"],
         )
     return data, True
 
 
-def _stage_gate(db, s3, media_file_id, tracks, raw, gated_key, force: bool):
-    job = _snippet_job(db, media_file_id, SNIPPET_STAGE_GATE)
+def _stage_gate(db, s3, media_file_id, tracks, raw, gated_key, profile, force: bool):
+    job = _snippet_job(db, media_file_id, profile.stage_prefix + SNIPPET_STAGE_GATE)
     if job.status == SnippetJobStatus.done and not force:
         data = _s3_get_json(s3, gated_key)
         if data is not None:
             return data, False
     _job_start(db, job)
+    _outdate(db, media_file_id, profile, SNIPPET_STAGE_SPEAKERS, SNIPPET_STAGE_STORE)
 
     track_words = {t: raw[t]["segments"] for t in tracks}
     track_rms = {t: raw[t]["rms"]["values"] for t in tracks}
     frame_ms = raw[tracks[0]]["rms"]["frame_ms"]
+    # On an ordinary file a track nobody speaks on may be music or effects,
+    # and must not outshout the speech on another: it takes no part.
+    compared = {t: s for t, s in track_words.items() if s or not profile.pick_tracks}
     gated = gate_words_by_track(
-        track_words, track_rms,
+        compared, track_rms,
         settings.snippet_gate_margin_db, settings.snippet_gate_min_keep_ratio,
         frame_ms=frame_ms,
     )
+    if profile.pick_tracks:
+        gated = drop_repeated_words(gated, track_rms, settings.snippet_gate_min_keep_ratio,
+                                    frame_ms=frame_ms)
+    gated = {t: gated.get(t, []) for t in tracks}
 
     def _counts(by_track):
         segs = sum(len(v) for v in by_track.values())
@@ -673,10 +770,197 @@ def _stage_gate(db, s3, media_file_id, tracks, raw, gated_key, force: bool):
     _put_json(gated_key, data)
     _job_done(db, job)
     logger.info(
-        "SocialSnippet media file %s gate: dropped %d segment(s), %d word(s)",
+        "Media file %s gate: dropped %d segment(s), %d word(s)",
         media_file_id, data["dropped_segments"], data["dropped_words"],
     )
     return data, True
+
+
+#: How often recognition may be started and not finish before it is skipped.
+SPEAKER_ATTEMPTS = 2
+
+
+def _stage_speakers(db, s3, media_file_id, tracks, gated_data, source, workdir, speakers_key,
+                    progress, profile, force: bool):
+    """Give every word its voice, and cut segments where the speaker changes.
+
+    Returns (data, ran): `data` has the shape of gated_data with a "voice" on
+    every segment, or is gated_data itself when recognition is unavailable or
+    failed. Never raises for a failure of its own: it is recorded on the
+    stage's row, and a transcript without speakers is still a transcript.
+
+    Reads the WAVs the track stages left behind; on a resume that skipped
+    those, extracts the tracks from the original again.
+    """
+    unavailable = diarizer.unavailable_reason()
+    if unavailable:
+        logger.warning("No speaker recognition for media file %s: %s", media_file_id, unavailable)
+        return gated_data, False
+    stage = profile.stage_prefix + SNIPPET_STAGE_SPEAKERS
+    job = _snippet_job(db, media_file_id, stage)
+    if job.status == SnippetJobStatus.done and not force:
+        data = _s3_get_json(s3, speakers_key)
+        if data is not None:
+            progress.speakers(1.0)
+            return data, False
+    if job.status == SnippetJobStatus.running and job.attempts >= SPEAKER_ATTEMPTS:
+        # Still "running" means the worker died in it, most likely for lack of
+        # memory. Once more would probably do the same, for ever.
+        _job_fail(db, media_file_id, stage,
+                  f"The worker was killed {job.attempts} times while recognising speakers")
+        _outdate(db, media_file_id, profile, SNIPPET_STAGE_STORE)
+        progress.speakers(1.0)
+        return gated_data, False
+    try:
+        # `attempts` counts starts in a row that never finished, nothing else.
+        if job.status != SnippetJobStatus.running:
+            job.attempts = 0
+        _job_start(db, job)
+        _outdate(db, media_file_id, profile, SNIPPET_STAGE_STORE)
+        mapped = {
+            row.track_index: row.speaker_id
+            for row in db.query(SnippetTrackSpeaker)
+            .filter(SnippetTrackSpeaker.media_file_id == media_file_id)
+            .all()
+        }
+        spoken = [t for t in tracks if gated_data["tracks"][str(t)]["segments"]]
+        labelled, voices = {}, []
+        for n, track in enumerate(spoken):
+            wav = os.path.join(workdir, f"track_{track}.wav")
+            if not os.path.exists(wav):
+                _extract_track(source.path(), wav, track)
+            turns = diarizer.find_turns(
+                wav, lambda f, n=n: progress.speakers((n + f) / len(spoken)),
+            )
+            labelled[track] = label_words(gated_data["tracks"][str(track)]["segments"], turns)
+            # Only over words the gate kept: what is left of a voice after
+            # that is this microphone's, not bleed from another one.
+            for voice, spans in speech_by_voice(labelled[track]).items():
+                voices.append({
+                    "key": (track, voice), "track": track, "stretch": voice[0],
+                    "seconds": sum(end - start for start, end in spans),
+                    "embedding": diarizer.fingerprint(wav, spans),
+                })
+        # The longest voice of a track somebody named is that person, so the
+        # longest voices of two differently named tracks are two people.
+        longest: dict = {}
+        for v in sorted(voices, key=lambda v: v["seconds"]):
+            longest[v["track"]] = v["key"]
+        named = {longest[t]: mapped[t] for t in longest if t in mapped}
+        same = match_voices(
+            voices, apart=lambda a, b: a in named and b in named and named[a] != named[b],
+        )
+        result = number_by_appearance({
+            track: split_segments(labelled[track], lambda v, t=track: same.get((t, v)))
+            for track in spoken
+        })
+        data = {
+            "voices": len({s["voice"] for segs in result.values() for s in segs} - {None}),
+            "tracks": {
+                str(t): {**gated_data["tracks"][str(t)], "segments": result.get(t, [])}
+                for t in tracks
+            },
+        }
+        _put_json(speakers_key, data)
+        _job_done(db, job)
+    except Exception as exc:  # noqa: BLE001 -- deliberately swallowed; see above
+        logger.exception("Speaker recognition failed for media file %s", media_file_id)
+        db.rollback()
+        _job_fail(db, media_file_id, stage, f"{type(exc).__name__}: {exc}")
+        progress.speakers(1.0)
+        return gated_data, False
+    progress.speakers(1.0)
+    logger.info("Media file %s: %d voice(s) on %d track(s)",
+                media_file_id, data["voices"], len(spoken))
+    return data, True
+
+
+def _names_given(db, media_file_id) -> list:
+    """What people named the voices of the transcript about to be replaced.
+
+    [(track, start_ms, end_ms, speaker_id)] of the segments that have both a
+    voice and a name. A voice's number can change from run to run, so names
+    are carried over by where they were spoken.
+    """
+    return (
+        db.query(TranscriptSegment.track_index, TranscriptSegment.start_ms,
+                 TranscriptSegment.end_ms, TranscriptSegment.speaker_id)
+        .filter(TranscriptSegment.media_file_id == media_file_id,
+                TranscriptSegment.voice_index.isnot(None),
+                TranscriptSegment.speaker_id.isnot(None))
+        .all()
+    )
+
+
+def _keep_old_voices(db, media_file_id, tracks: dict) -> dict:
+    """The previous transcript's voices for a run that could not tell any.
+
+    Recognition that is off or failed must not undo who is who. Each word
+    takes the voice that spoke at that time on the same track before, and a
+    segment is cut where that changes, as after recognition itself.
+    """
+    if any(s.get("voice") is not None for segments in tracks.values() for s in segments):
+        return tracks
+    turns: dict = {}
+    for track, start_ms, end_ms, voice in (
+        db.query(TranscriptSegment.track_index, TranscriptSegment.start_ms,
+                 TranscriptSegment.end_ms, TranscriptSegment.voice_index)
+        .filter(TranscriptSegment.media_file_id == media_file_id,
+                TranscriptSegment.voice_index.isnot(None))
+        .all()
+    ):
+        turns.setdefault(track, []).append(
+            {"start": start_ms / 1000, "end": end_ms / 1000, "voice": voice})
+    return {
+        t: split_segments(label_words(segments, turns[t]), lambda v: v) if t in turns else segments
+        for t, segments in tracks.items()
+    }
+
+
+def _speakers_of_segments(tracks: dict, mapping: dict, given: list) -> dict:
+    """{(track, voice): speaker_id} for {track: [segment]}.
+
+    1. The name more than half of the voice's speech had in the previous
+       transcript. Speech nobody had named counts against it, so that a name
+       cannot move to somebody who only overlaps it.
+    2. The person the track is mapped to, for the track's main voice; and for
+       that voice wherever else it is heard.
+    3. A track without voices belongs to its mapped person entirely, which is
+       all there was before voices.
+    """
+    out: dict = {}
+    by_track: dict = {}
+    for track, start, end, speaker_id in given:
+        by_track.setdefault(track, []).append((start, end, speaker_id))
+    votes: dict = {}
+    spoken: dict = {}
+    for track, segments in tracks.items():
+        old = sorted(by_track.get(track, []), key=lambda o: (o[0], o[1]))
+        for seg in segments:
+            if seg.get("voice") is None:
+                continue
+            start, end = _ms(seg["start"]), _ms(seg["end"])
+            spoken[seg["voice"]] = spoken.get(seg["voice"], 0) + end - start
+            for o_start, o_end, speaker_id in old:
+                if o_start >= end:
+                    break
+                shared = min(end, o_end) - max(start, o_start)
+                if shared > 0:
+                    tally = votes.setdefault(seg["voice"], {})
+                    tally[speaker_id] = tally.get(speaker_id, 0) + shared
+    names = {}
+    for voice, tally in votes.items():
+        best = max(sorted(tally, key=str), key=lambda s: tally[s])
+        if tally[best] * 2 > spoken[voice]:
+            names[voice] = best
+    main = {t: main_voice(segments) for t, segments in tracks.items()}
+    for track, voice in sorted(main.items()):
+        if track in mapping and voice is not None:
+            names.setdefault(voice, mapping[track])
+    for track, segments in tracks.items():
+        for voice in {s.get("voice") for s in segments}:
+            out[(track, voice)] = mapping.get(track) if voice is None else names.get(voice)
+    return out
 
 
 def _ms(seconds) -> int:
@@ -689,13 +973,23 @@ def _finish_media_file(media_file) -> None:
     media_file.transcription_status = TranscriptionStatus.ready
 
 
-def _stage_store(db, media_file, media_file_id, gated_data, output_prefix, force: bool):
+def _has_words(db, s3, media_file) -> bool:
+    """Is there a transcript with anything in it to lose?"""
+    if (db.query(TranscriptSegment.id)
+            .filter(TranscriptSegment.media_file_id == media_file.id).first() is not None):
+        return True
+    if not media_file.s3_key_transcript:
+        return False
+    return bool((_s3_get_json(s3, media_file.s3_key_transcript) or {}).get("segments"))
+
+
+def _stage_store(db, s3, media_file, media_file_id, gated_data, output_prefix, profile, force: bool):
     """Segments + words in one transaction, plus the panel's transcript files.
 
     A done store stage is kept when nothing before it ran (a resume where
     only detect is left): the stored rows are already this run's result.
     """
-    job = _snippet_job(db, media_file_id, SNIPPET_STAGE_STORE)
+    job = _snippet_job(db, media_file_id, profile.stage_prefix + SNIPPET_STAGE_STORE)
     if job.status == SnippetJobStatus.done and not force:
         count = (
             db.query(TranscriptSegment)
@@ -716,12 +1010,29 @@ def _stage_store(db, media_file, media_file_id, gated_data, output_prefix, force
 
     tracks_data = {int(k): v for k, v in gated_data["tracks"].items()}
     gated = {t: v["segments"] for t, v in tracks_data.items()}
-    speakers = {
-        row.track_index: row.speaker_id
-        for row in db.query(SnippetTrackSpeaker)
-        .filter(SnippetTrackSpeaker.media_file_id == media_file_id)
-        .all()
-    }
+    if not any(gated.values()) and _has_words(db, s3, media_file):
+        logger.warning("Media file %s: nothing heard this time; keeping the transcript it has",
+                       media_file_id)
+        _finish_media_file(media_file)
+        job.status = SnippetJobStatus.done
+        job.error = f"{NO_SPEECH_FOUND}; the previous transcript was kept"
+        job.finished_at = _now()
+        language = media_file.transcript_language
+        count = (db.query(TranscriptSegment)
+                 .filter(TranscriptSegment.media_file_id == media_file_id).count())
+        db.commit()
+        return language, count, count, None
+    gated = _keep_old_voices(db, media_file_id, gated)
+    speakers = _speakers_of_segments(
+        gated,
+        {
+            row.track_index: row.speaker_id
+            for row in db.query(SnippetTrackSpeaker)
+            .filter(SnippetTrackSpeaker.media_file_id == media_file_id)
+            .all()
+        },
+        _names_given(db, media_file_id),
+    )
 
     # The existing transcript panel's files, in their existing format: one
     # list ordered by time across all tracks.
@@ -773,7 +1084,8 @@ def _stage_store(db, media_file, media_file_id, gated_data, output_prefix, force
                 "id": segment_id,
                 "media_file_id": media_file_id,
                 "track_index": track,
-                "speaker_id": speakers.get(track),
+                "speaker_id": speakers.get((track, seg.get("voice"))),
+                "voice_index": seg.get("voice"),
                 "seq": seq,
                 "start_ms": start_ms,
                 "end_ms": max(start_ms, _ms(seg["end"])),
@@ -816,6 +1128,11 @@ def _stage_store(db, media_file, media_file_id, gated_data, output_prefix, force
 def snippet_words_by_track(db, media_file_id) -> dict:
     """``{track: {"speaker", "speaker_id", "words": [...]}}`` for one file.
 
+    Detection reads a track as one person and the other tracks as everybody
+    else. So when a track holds several voices, the file is handed over by
+    VOICE instead: one "track" per voice, numbered by it, with whatever has
+    no voice kept under 1000 + its track.
+
     Reached through `TranscriptSegment.live`, so a soft-deleted asset's
     transcript is invisible here exactly as it is everywhere else -- that
     rule has one implementation (models/snippet.py), and this is a caller of
@@ -846,9 +1163,25 @@ def snippet_words_by_track(db, media_file_id) -> dict:
     ):
         words_by_segment.setdefault(word.segment_id, []).append(word)
 
-    tracks: dict = {}
+    voices_on: dict = {}
     for segment in segments:
-        track = tracks.setdefault(segment.track_index, {
+        if segment.voice_index is not None:
+            voices_on.setdefault(segment.track_index, set()).add(segment.voice_index)
+    by_voice = any(len(voices) > 1 for voices in voices_on.values())
+
+    def _key(segment) -> int:
+        if not by_voice:
+            return segment.track_index
+        if segment.voice_index is None:
+            return 1000 + segment.track_index
+        return segment.voice_index
+
+    tracks: dict = {}
+    if by_voice:
+        # One voice can be on several tracks; its words are wanted in time order.
+        segments = sorted(segments, key=lambda s: (_key(s), s.start_ms, s.track_index, s.seq))
+    for segment in segments:
+        track = tracks.setdefault(_key(segment), {
             "speaker": None, "speaker_id": None, "words": [],
         })
         if segment.speaker_id is not None and track["speaker_id"] is None:
@@ -964,6 +1297,9 @@ def run_detect_for_media_file(db, media_file_id) -> dict:
     """
     if media_file_is_hidden(db, media_file_id):
         return {"removed": 0, "created": 0, "skipped": 0, "tracks": [], "hidden": True}
+    if has_general_transcript(db, media_file_id):
+        # An ordinary file's transcript: SocialSnippet never processed it.
+        return {"removed": 0, "created": 0, "skipped": 0, "tracks": []}
     media_file = snippet_detect_input(db, media_file_id)
     rows = detect_snippets(media_file)
     result = replace_keyword_snippets(db, media_file_id, rows)
@@ -996,7 +1332,7 @@ def _stage_detect(db, media_file_id):
         return None
 
 
-def _run_snippet_pipeline(task, db, asset, version, media_file):
+def _run_pipeline(task, db, asset, version, media_file, profile: Profile):
     # §173 — plain values, captured before anything can roll back and
     # expire the instances.
     asset_id = str(asset.id)
@@ -1009,20 +1345,22 @@ def _run_snippet_pipeline(task, db, asset, version, media_file):
     stage = None
     workdir = None
 
-    def _fail_without_retry(message: str, existing_transcript_stays: bool) -> None:
+    def _status_after_failure() -> TranscriptionStatus:
+        # A re-run that fails leaves the previous transcript as it was.
+        if media_file.s3_key_transcript:
+            return TranscriptionStatus.ready
+        return TranscriptionStatus.failed
+
+    def _fail_without_retry(message: str) -> None:
         try:
             db.rollback()
             _job_fail(db, media_file_id, stage, message)
             media_file.transcription_task_id = None
             media_file.transcription_progress = None
-            if existing_transcript_stays and media_file.s3_key_transcript:
-                # Untouched: the transcript that was there is still there.
-                media_file.transcription_status = TranscriptionStatus.ready
-            else:
-                media_file.transcription_status = TranscriptionStatus.failed
+            media_file.transcription_status = _status_after_failure()
             db.commit()
         except Exception:
-            logger.exception("Could not record SocialSnippet failure for version %s", version_id)
+            logger.exception("Could not record transcription failure for version %s", version_id)
         _publish_event(project_id, "transcription_failed", {
             "asset_id": asset_id,
             "version_id": version_id,
@@ -1032,8 +1370,16 @@ def _run_snippet_pipeline(task, db, asset, version, media_file):
     try:
         edited = _edited_segment_count(db, media_file_id)
         if edited:
-            stage = SNIPPET_STAGE_STORE
+            stage = profile.stage_prefix + SNIPPET_STAGE_STORE
             raise _SnippetRefused(_refusal_message(edited))
+
+        # Stage rows of the other profile describe a transcript this run
+        # replaces (the file was moved into or out of the source folder).
+        other = general_stage_clause(SnippetJob.stage)
+        if profile.stage_prefix:
+            other = not_(other)
+        db.query(SnippetJob).filter(SnippetJob.media_file_id == media_file_id, other) \
+            .delete(synchronize_session=False)
 
         media_file.transcription_status = TranscriptionStatus.processing
         media_file.transcription_progress = 0
@@ -1045,59 +1391,69 @@ def _run_snippet_pipeline(task, db, asset, version, media_file):
 
         project = db.query(Project).filter(Project.id == project_uuid).first()
         output_prefix = f"processed/{prefix_for_project(project)}/{asset_id}/{version_id}"
-        snippet_prefix = f"{output_prefix}/snippet"
-        speaker_names = [
+        stage_output = f"{output_prefix}/{profile.folder}"
+        prompt = build_initial_prompt([
             name for (name,) in db.query(SnippetSpeaker.name)
             .filter(SnippetSpeaker.project_id == project_uuid)
             .order_by(SnippetSpeaker.name)
             .all()
-        ]
-        prompt = build_initial_prompt(speaker_names)
+        ]) if profile.prompt else ""
 
         s3 = get_s3_client()
-        workdir = tempfile.mkdtemp(prefix="snippet-")
+        workdir = tempfile.mkdtemp(prefix="transcribe-")
         source = _LazySource(s3, raw_key, workdir)
 
-        stage = SNIPPET_STAGE_PLAN
+        stage = profile.stage_prefix + SNIPPET_STAGE_PLAN
         plan, ran = _stage_plan(db, s3, media_file_id, technical_metadata, source,
-                                f"{snippet_prefix}/plan.json", force=False)
+                                f"{stage_output}/plan.json", profile, force=False)
         # `changed`: something the combining stages read has been redone.
         changed = ran
         tracks = [int(t) for t in plan["tracks"]]
 
-        progress = _TrackProgress(db, media_file, project_id, asset_id, version_id, tracks)
+        progress = _TrackProgress(
+            db, media_file, project_id, asset_id, version_id, tracks,
+            share=1.0 if diarizer.unavailable_reason() else TRANSCRIBE_SHARE,
+        )
         raw = {}
         for track in tracks:
-            stage = snippet_track_stage(track)
+            stage = profile.stage_prefix + snippet_track_stage(track)
             # Never forced by another stage: tracks do not depend on each
             # other, so a finished one is kept (see the notes above).
             raw[track], ran = _stage_transcribe_track(
                 db, s3, media_file_id, track, source, workdir,
-                f"{snippet_prefix}/raw_track_{track}.json", prompt, progress, force=False,
+                f"{stage_output}/raw_track_{track}.json", prompt, progress, profile, raw,
+                force=False,
             )
             changed = changed or ran
 
-        stage = SNIPPET_STAGE_GATE
+        stage = profile.stage_prefix + SNIPPET_STAGE_GATE
         gated_data, ran = _stage_gate(db, s3, media_file_id, tracks, raw,
-                                      f"{snippet_prefix}/gated.json", force=changed)
+                                      f"{stage_output}/gated.json", profile, force=changed)
         changed = changed or ran
 
-        stage = SNIPPET_STAGE_STORE
+        # Swallows its own failures, so `stage` is not moved to it.
+        voiced_data, ran = _stage_speakers(
+            db, s3, media_file_id, tracks, gated_data, source, workdir,
+            f"{stage_output}/speakers.json", progress, profile, force=changed,
+        )
+        changed = changed or ran
+
+        stage = profile.stage_prefix + SNIPPET_STAGE_STORE
         language, segment_count, rows, words = _stage_store(
-            db, media_file, media_file_id, gated_data, output_prefix, force=changed,
+            db, s3, media_file, media_file_id, voiced_data, output_prefix, profile, force=changed,
         )
         if words is None:
             logger.info(
-                "SocialSnippet asset %s version %s: store was already done (%d segment row(s))",
+                "Asset %s version %s: store was already done (%d segment row(s))",
                 asset_id, version_id, rows,
             )
         else:
             logger.info(
-                "SocialSnippet asset %s version %s: %d segment row(s), %d word(s), language=%s",
+                "Asset %s version %s: %d segment row(s), %d word(s), language=%s",
                 asset_id, version_id, rows, words, language,
             )
         if rows == 0:
-            logger.info("SocialSnippet asset %s version %s: %s on any track",
+            logger.info("Asset %s version %s: %s on any track",
                         asset_id, version_id, NO_SPEECH_FOUND)
 
         # The transcript is stored and the file is `ready` at this point.
@@ -1105,8 +1461,10 @@ def _run_snippet_pipeline(task, db, asset, version, media_file):
         # suggester leaves a perfectly good transcript alone -- the reason
         # `stage` is NOT moved to detect here: nothing after this line may
         # be attributed to it by the outer handler.
-        detected = _stage_detect(db, media_file_id)
-        if detected is None:
+        detected = _stage_detect(db, media_file_id) if profile.detect else None
+        if not profile.detect:
+            pass
+        elif detected is None:
             logger.warning(
                 "SocialSnippet detect did not finish for asset %s version %s; "
                 "the transcript is stored and the file stays ready",
@@ -1129,14 +1487,14 @@ def _run_snippet_pipeline(task, db, asset, version, media_file):
         _publish_event(project_id, "transcription_complete", complete)
 
     except _SnippetRefused as exc:
-        logger.warning("SocialSnippet transcription refused for version %s: %s", version_id, exc)
-        _fail_without_retry(str(exc), existing_transcript_stays=True)
+        logger.warning("Transcription refused for version %s: %s", version_id, exc)
+        _fail_without_retry(str(exc))
     except _SnippetFatal as exc:
-        logger.error("SocialSnippet transcription failed for version %s: %s", version_id, exc)
-        _fail_without_retry(str(exc), existing_transcript_stays=False)
+        logger.error("Transcription failed for version %s: %s", version_id, exc)
+        _fail_without_retry(str(exc))
     except Exception as exc:
         logger.exception(
-            "SocialSnippet transcription failed for asset %s version %s at stage %s",
+            "Transcription failed for asset %s version %s at stage %s",
             asset_id, version_id, stage,
         )
         try:
@@ -1145,7 +1503,7 @@ def _run_snippet_pipeline(task, db, asset, version, media_file):
             _job_fail(db, media_file_id, stage, f"{type(exc).__name__}: {exc}")
             media_file.transcription_task_id = None
             media_file.transcription_progress = None
-            media_file.transcription_status = TranscriptionStatus.failed
+            media_file.transcription_status = _status_after_failure()
             db.commit()
         except Exception:
             logger.exception("Could not mark transcription failed for version %s", version_id)
@@ -1159,7 +1517,7 @@ def _run_snippet_pipeline(task, db, asset, version, media_file):
         # Deterministic: the same input fails the same way, so no retry.
         # Re-raised as-is so Celery records the failure.
         logger.error(
-            "SocialSnippet stage %s failed with a non-transient %s; not retried",
+            "Transcription stage %s failed with a non-transient %s; not retried",
             stage, type(exc).__name__,
         )
         raise
@@ -1177,8 +1535,6 @@ def transcribe_asset(self, asset_id: str, version_id: str):
     already uses, so cleanup that walks that prefix picks them up for free.
     """
     db = SessionLocal()
-    tmp_input = None
-    tmp_audio = None
     try:
         version = db.query(AssetVersion).filter(AssetVersion.id == uuid.UUID(version_id)).first()
         if not version:
@@ -1202,170 +1558,8 @@ def transcribe_asset(self, asset_id: str, version_id: str):
             db.commit()
             return
 
-        # SocialSnippet: its own pipeline for files in the project's chosen
-        # source folder. Everything below this branch is the original path,
-        # and every other asset still takes it.
-        snippet_settings = _snippet_settings_for(db, asset)
-        if snippet_settings is not None:
-            return _run_snippet_pipeline(self, db, asset, version, media_file)
-
-        # §173 — captured once, as a plain string. The failure handler needs
-        # it after a rollback, which expires every instance in the session;
-        # reading `asset.project_id` there would issue a fresh SELECT that
-        # fails too when the connection is what broke, taking the retry with
-        # it. Holding a str keeps the handler free of any ORM access.
-        project_id = str(asset.project_id)
-        media_file.transcription_status = TranscriptionStatus.processing
-        media_file.transcription_progress = 0
-        db.commit()
-        _publish_event(project_id, "transcription_processing", {
-            "asset_id": asset_id,
-            "version_id": version_id,
-        })
-
-        try:
-            s3 = get_s3_client()
-            suffix = os.path.splitext(media_file.s3_key_raw)[1] or ".media"
-            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as f:
-                tmp_input = f.name
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
-                tmp_audio = f.name
-
-            # §126 — milestones. Everything between here and the segment
-            # count below can take minutes, and at the old log level none of
-            # it was visible, so a working transcription looked exactly like
-            # a task that never arrived.
-            logger.info("Transcribing asset %s version %s: fetching source", asset_id, version_id)
-            s3.download_file(settings.s3_bucket, media_file.s3_key_raw, tmp_input)
-            _extract_audio(tmp_input, tmp_audio)
-            logger.info("Audio extracted for %s; loading model", asset_id)
-
-            model = _get_model()
-            # No `language=` argument: auto-detect is the whole point here,
-            # the content mix is multilingual.
-            segment_iter, info = model.transcribe(tmp_audio, vad_filter=True)
-
-            # faster-whisper yields lazily -- transcription only actually
-            # runs as this is consumed. §127 turns that into a progress
-            # signal: each segment carries an end timestamp, so the fraction
-            # of the audio already transcribed is known as it goes.
-            #
-            # Throttled to whole percents, the same shape §113 used for
-            # transcode progress: a long recording yields thousands of
-            # segments and an unthrottled write would be a commit per segment.
-            total = float(getattr(info, "duration", 0) or 0)
-            last_pct = {"v": None}
-
-            def _report(end_seconds: float) -> None:
-                if total <= 0:
-                    return
-                pct = max(0, min(100, int(end_seconds / total * 100)))
-                if last_pct["v"] == pct:
-                    return
-                last_pct["v"] = pct
-                _publish_event(str(asset.project_id), "transcription_progress", {
-                    "asset_id": asset_id,
-                    "version_id": version_id,
-                    "percent": pct,
-                })
-                try:
-                    media_file.transcription_progress = pct
-                    db.commit()
-                except Exception:
-                    db.rollback()
-
-            segments = []
-            for i, seg in enumerate(segment_iter):
-                segments.append({
-                    "id": i,
-                    "start": float(seg.start),
-                    "end": float(seg.end),
-                    "text": (seg.text or "").strip(),
-                })
-                _report(float(seg.end))
-
-            media_file.transcription_progress = 100
-            language = getattr(info, "language", None)
-            logger.info(
-                "Transcribed asset %s version %s: %d segment(s), language=%s",
-                asset_id, version_id, len(segments), language,
-            )
-            transcript = {
-                "language": language,
-                "language_probability": getattr(info, "language_probability", None),
-                "duration": getattr(info, "duration", None),
-                "text": " ".join(s["text"] for s in segments if s["text"]).strip(),
-                "segments": segments,
-            }
-
-            # Frozen at upload initiation (§14); read, never re-derived.
-            project = db.query(Project).filter(Project.id == asset.project_id).first()
-            output_prefix = f"processed/{prefix_for_project(project)}/{asset_id}/{version_id}"
-            transcript_key = f"{output_prefix}/transcript.json"
-            captions_key = f"{output_prefix}/captions.vtt"
-
-            put_object(
-                transcript_key,
-                json.dumps(transcript, ensure_ascii=False).encode("utf-8"),
-                content_type="application/json",
-                cache_control="max-age=86400",
-            )
-            put_object(
-                captions_key,
-                _build_vtt(segments).encode("utf-8"),
-                content_type="text/vtt",
-                cache_control="max-age=86400",
-            )
-
-            media_file.s3_key_transcript = transcript_key
-            media_file.s3_key_captions = captions_key
-            media_file.transcript_language = language
-            # §127 — the run is over, so the cancellation handle must go
-            # with it. A stale id here would let a later toggle-off revoke a
-            # task id that has since been reused by something else.
-            media_file.transcription_task_id = None
-            media_file.transcription_status = TranscriptionStatus.ready
-            db.commit()
-
-            _publish_event(str(asset.project_id), "transcription_complete", {
-                "asset_id": asset_id,
-                "version_id": version_id,
-                "language": language,
-                "segment_count": len(segments),
-            })
-
-        except Exception as exc:
-            logger.exception("Transcription failed for asset %s version %s", asset_id, version_id)
-            try:
-                # §173 — rollback FIRST. The progress writes above commit
-                # repeatedly during a run that takes minutes, so `exc` may
-                # well BE a database error; on an aborted transaction every
-                # statement raises InFailedSqlTransaction, including the one
-                # recording the failure. Same trap that left build_zip_export
-                # stuck at "building". The inner progress-commit block at the
-                # top of this file already gets this right.
-                db.rollback()
-                media_file.transcription_task_id = None
-                media_file.transcription_progress = None
-                media_file.transcription_status = TranscriptionStatus.failed
-                db.commit()
-            except Exception:
-                # A failure to record must not replace `exc` or skip the retry.
-                logger.exception(
-                    "Could not mark transcription failed for version %s", version_id
-                )
-            _publish_event(project_id, "transcription_failed", {
-                "asset_id": asset_id,
-                "version_id": version_id,
-                "error": str(exc),
-            })
-            raise self.retry(exc=exc)
+        profile = SNIPPET if _snippet_settings_for(db, asset) is not None else GENERAL
+        return _run_pipeline(self, db, asset, version, media_file, profile)
 
     finally:
         db.close()
-        for path in (tmp_input, tmp_audio):
-            if path and os.path.exists(path):
-                try:
-                    os.unlink(path)
-                except OSError:
-                    pass

@@ -611,19 +611,63 @@ def test_an_edit_made_during_the_run_is_still_not_overwritten(Session, two_track
     {"source_folder": "src", "asset_folder": "other"},
     {"source_folder": "src", "asset_folder": "root"},
 ], ids=["no-settings", "disabled", "other-folder", "project-root"])
-def test_everything_else_takes_the_original_path_unchanged(Session, two_track_source, stub, kwargs):
+def test_every_other_file_is_transcribed_per_track_with_the_small_model(
+        Session, two_track_source, stub, kwargs):
     w = _build_world(Session, two_track_source, **kwargs)
     assert run(w) is None
 
     assert stub.inits == [("small", {"device": "cpu", "compute_type": "int8",
                                      "local_files_only": False})], \
-        "the original model size and no cpu_threads override"
-    assert stub.calls == [(None, {"vad_filter": True})], "the original call, exactly"
-    assert jobs(w) == {} and segments(w) == []
-    transcript = w.s3.json("/transcript.json")
-    assert transcript["segments"] == [{"id": 0, "start": 0.2, "end": 1.6, "text": "Hallo zusammen"}]
+        "the ordinary model size and no cpu_threads override"
+    assert [t for t, _ in stub.calls] == [0, 1]
+    assert all("initial_prompt" not in kw and kw["word_timestamps"] for _, kw in stub.calls)
+    assert {k: v[0] for k, v in jobs(w).items()} == {
+        f"general:{stage}": "done" for stage in ALL_DONE - {"detect"}
+    }, "its own stage names, and no clip detection"
+    assert [(s.track, s.text_current) for s in segments(w)] == [
+        (0, "Hallo zusammen"), (1, "Guten Tag."),
+    ]
+    assert len(w.s3.json("/transcript.json")["segments"]) == 2
     assert not any("/snippet/" in k for k in w.s3.objects)
     assert media(w).status == "ready"
+
+
+def test_a_copy_of_a_track_is_not_transcribed_twice(Session, stub, tmp_path):
+    speech = "if(lt(mod(t,1),0.5),0.5,0.05)*sin(2*PI*440*t)*%s"
+    source = _make_source(tmp_path / "camera.mka", speech % "1", speech % "0.3")
+    w = _build_world(Session, source, snippet=False)
+    assert run(w) is None
+    assert [t for t, _ in stub.calls] == [0]
+    assert w.s3.json("raw_track_1.json")["copy_of"] == 0
+    assert [(s.track, s.text_current) for s in segments(w)] == [(0, "Hallo zusammen")]
+
+
+def test_a_loud_track_without_words_does_not_silence_the_speech_beside_it(
+        Session, stub, tmp_path):
+    music = "0.8*sin(2*PI*220*t)"
+    speech = "if(lt(mod(t,1),0.5),0.1,0.01)*sin(2*PI*440*t)"
+    source = _make_source(tmp_path / "vo.mka", music, speech)
+    stub.script[0] = lambda: []
+    stub.script[1] = lambda: [_seg(0.2, 1.6, *HALLO)]
+    w = _build_world(Session, source, snippet=False)
+    assert run(w) is None
+    assert [(s.track, s.text_current) for s in segments(w)] == [(1, "Hallo zusammen")]
+
+
+def test_moving_a_file_into_the_source_folder_starts_over_with_the_larger_model(
+        Session, two_track_source, stub):
+    from apps.api.models.snippet import SnippetProjectSettings, has_general_transcript
+    w = _build_world(Session, two_track_source, enabled=False)
+    assert run(w) is None
+    db = w.Session()
+    assert has_general_transcript(db, w.media_file_id)
+    db.query(SnippetProjectSettings).update({"enabled": True})
+    db.commit()
+    assert run(w) is None
+    assert set(jobs(w)) == ALL_DONE, "nothing of the ordinary run is left or reused"
+    assert [size for size, _ in stub.inits] == ["small", "medium"]
+    assert not has_general_transcript(db, w.media_file_id)
+    db.close()
 
 
 @pytest.mark.parametrize("asset_folder", ["src", "nested"])
@@ -1114,3 +1158,298 @@ def test_reprocess_without_force_keeps_done_rows_and_resets_the_rest(Session, tw
     assert j["gate"] == ("pending", 1, None) and j["store"] == ("pending", 1, None)
     m = media(w)
     assert (m.status, m.task_id) == ("processing", "task-9")
+
+
+# ── speakers ─────────────────────────────────────────────────────────────
+
+
+class FakeDiarizer:
+    """Stands in for services/diarizer.py: scripted turns, 2-D fingerprints.
+
+    `turns[track]` is what it hears on a track; `people[(track, voice)]` which
+    direction that voice's fingerprint points, so equal means one person.
+    """
+
+    def __init__(self):
+        self.turns = {0: [(0, 4, "x")], 1: [(0, 4, "y")]}
+        self.people = {(0, "x"): (1.0, 0.0), (1, "y"): (0.0, 1.0)}
+        self.runs, self.reason, self.error = [], None, None
+        self._track = None
+
+    def unavailable_reason(self):
+        return self.reason
+
+    def find_turns(self, path, progress):
+        self._track = int(re.search(r"track_(\d+)\.wav$", path).group(1))
+        self.runs.append(self._track)
+        if self.error:
+            raise self.error
+        progress(1.0)
+        return [{"start": s, "end": e, "voice": (0, v)} for s, e, v in self.turns[self._track]]
+
+    def fingerprint(self, path, spans):
+        middle = (spans[0][0] + spans[0][1]) / 2
+        name = next(v for s, e, v in self.turns[self._track] if s <= middle < e)
+        return list(self.people[(self._track, name)])
+
+
+@pytest.fixture
+def voices(monkeypatch, stub):
+    from apps.api.tasks import transcribe_tasks
+    fake = FakeDiarizer()
+    monkeypatch.setattr(transcribe_tasks, "diarizer", fake)
+    return fake
+
+
+def spoken(w):
+    """[(track, voice, speaker_id, text)] in time order."""
+    from apps.api.models.snippet import TranscriptSegment
+    db = w.Session()
+    try:
+        return [(s.track_index, s.voice_index, s.speaker_id, s.text_current)
+                for s in db.query(TranscriptSegment)
+                .filter(TranscriptSegment.media_file_id == w.media_file_id)
+                .order_by(TranscriptSegment.start_ms, TranscriptSegment.track_index)]
+    finally:
+        db.close()
+
+
+def two_people_on_track_0(stub, voices):
+    stub.script[0] = lambda: [_seg(0.1, 1.9, (0.1, 0.4, " Wie"), (0.4, 0.8, " gehts?"),
+                                   (1.0, 1.4, " Sehr"), (1.4, 1.9, " gut."))]
+    stub.script[1] = lambda: [_seg(2.2, 3.5, *GUTEN)]
+    voices.turns[0] = [(0, 0.8, "x"), (0.9, 2, "z")]
+    voices.people[(0, "z")] = (0.0, -1.0)
+
+
+@pytest.mark.parametrize("snippet", [True, False], ids=["socialsnippet", "ordinary"])
+def test_two_people_on_one_track_become_two_voices(Session, two_track_source, stub, voices, snippet):
+    two_people_on_track_0(stub, voices)
+    voices.people[(1, "y")] = (0.0, -1.0)      # track 1 is the second person again
+    w = _build_world(Session, two_track_source, snippet=snippet, speakers=False)
+    assert run(w) is None
+    assert spoken(w) == [
+        (0, 0, None, "Wie gehts?"), (0, 1, None, "Sehr gut."), (1, 1, None, "Guten Tag."),
+    ]
+    assert [s["voice"] for s in w.s3.json("/transcript.json")["segments"]] == [0, 1, 1]
+    stored = json.dumps(w.s3.json("/speakers.json"))
+    assert "embedding" not in stored, "voice fingerprints are never written down"
+    percents = [p["percent"] for k, p in w.events if k == "transcription_progress"]
+    assert percents == sorted(percents) and percents[-1] == 100 and 90 in percents
+
+
+def test_a_named_track_names_its_main_voice_only(Session, two_track_source, stub, voices):
+    two_people_on_track_0(stub, voices)        # "Sehr gut." is the longer part
+    w = _build_world(Session, two_track_source)
+    assert run(w) is None
+    assert spoken(w) == [
+        (0, 0, None, "Wie gehts?"), (0, 1, w.anna, "Sehr gut."), (1, 2, w.ben, "Guten Tag."),
+    ]
+
+
+def test_tracks_named_differently_stay_two_people_however_alike(
+        Session, two_track_source, stub, voices):
+    voices.people[(1, "y")] = voices.people[(0, "x")]
+    w = _build_world(Session, two_track_source)
+    assert run(w) is None
+    assert [(v, s) for _t, v, s, _x in spoken(w)] == [(0, w.anna), (1, w.ben)]
+
+
+def test_names_people_gave_survive_a_new_transcription(Session, two_track_source, stub, voices):
+    from apps.api.models.asset import MediaFile
+    from apps.api.models.snippet import SnippetSpeaker
+    from apps.api.services.snippet_admin import name_voice
+    two_people_on_track_0(stub, voices)
+    w = _build_world(Session, two_track_source, speakers=False)
+    assert run(w) is None
+    db = w.Session()
+    clara = SnippetSpeaker(id=uuid.uuid4(), project_id=w.project_id, name="Clara")
+    db.add(clara)
+    db.flush()
+    assert name_voice(db, db.get(MediaFile, w.media_file_id), 1, clara) == 1
+    clara_id = clara.id
+    db.commit()
+    db.close()
+
+    reset_jobs(w)
+    stub.script[0] = lambda: [_seg(1.0, 1.9, (1.0, 1.4, " Sehr"), (1.4, 1.9, " gut!"))]
+    assert run(w) is None
+    assert spoken(w) == [(0, 0, clara_id, "Sehr gut!"), (1, 1, None, "Guten Tag.")], \
+        "voice 1 is voice 0 now, and still Clara"
+
+
+def test_failing_or_missing_recognition_never_costs_the_transcript(
+        Session, two_track_source, stub, voices):
+    voices.error = RuntimeError("model exploded")
+    w = _build_world(Session, two_track_source)
+    assert run(w) is None
+    assert jobs(w)["speakers"][0] == "failed" and "model exploded" in jobs(w)["speakers"][2]
+    assert media(w).status == "ready"
+    assert [(v, s) for _t, v, s, _x in spoken(w)] == [(None, w.anna), (None, w.ben)]
+
+    # Resumed once it works: only the speakers, and what depends on them.
+    voices.error = None
+    calls = len(stub.calls)
+    assert run(w) is None
+    assert len(stub.calls) == calls, "nothing is transcribed again"
+    assert [(v, s) for _t, v, s, _x in spoken(w)] == [(0, w.anna), (1, w.ben)]
+    downloads = len(w.s3.downloads)
+    assert run(w) is None and len(w.s3.downloads) == downloads, "all done: nothing is fetched"
+
+
+def test_clips_are_found_per_person_when_a_track_has_several(Session, two_track_source, stub, voices):
+    from apps.api.tasks.transcribe_tasks import snippet_words_by_track
+    two_people_on_track_0(stub, voices)
+    w = _build_world(Session, two_track_source)
+    assert run(w) is None
+    db = w.Session()
+    by = snippet_words_by_track(db, w.media_file_id)
+    db.close()
+    assert {k: (v["speaker"], len(v["words"])) for k, v in by.items()} == {
+        0: (None, 2), 1: ("Anna Ödegaard", 2), 2: ("Ben Ćosić", 2),
+    }
+
+
+def test_ordinary_files_are_not_socialsnippets(Session, two_track_source, stub):
+    """Same tables, but SocialSnippet's list and "already transcribed" ignore them."""
+    from apps.api.models.asset import MediaFile
+    from apps.api.services import snippet_admin, snippet_files
+    w = _build_world(Session, two_track_source, enabled=False)
+    assert run(w) is None and segments(w)
+    db = w.Session()
+    assert db.get(MediaFile, w.media_file_id) is not None
+    row = snippet_files.list_files(db, w.project_id, None, None, 1, 10).items[0]
+    assert (row["snippet_status"], row["segment_count"]) == ("not_processed", 0)
+    assert not snippet_admin._has_transcript(db, w.media_file_id)
+    db.close()
+
+
+def _map_tracks(w, track):
+    from apps.api.models.snippet import SnippetSpeaker, SnippetTrackSpeaker
+    db = w.Session()
+    person = SnippetSpeaker(id=uuid.uuid4(), project_id=w.project_id, name=f"Mic {track}")
+    db.add(person)
+    db.flush()
+    db.add(SnippetTrackSpeaker(media_file_id=w.media_file_id, track_index=track,
+                               speaker_id=person.id))
+    db.commit()
+    db.close()
+
+
+def _rename_voice(w, voice, name):
+    from apps.api.models.asset import MediaFile
+    from apps.api.models.snippet import SnippetSpeaker
+    from apps.api.services.snippet_admin import name_voice
+    db = w.Session()
+    person = SnippetSpeaker(id=uuid.uuid4(), project_id=w.project_id, name=name)
+    db.add(person)
+    db.flush()
+    name_voice(db, db.get(MediaFile, w.media_file_id), voice, person)
+    person_id = person.id
+    db.commit()
+    db.close()
+    return person_id
+
+
+def test_a_re_run_that_hears_nothing_keeps_the_transcript(Session, two_track_source, stub):
+    w = _build_world(Session, two_track_source)
+    assert run(w) is None
+    before, json_before = spoken(w), w.s3.json("/transcript.json")
+
+    reset_jobs(w)
+    stub.script[0] = stub.script[1] = lambda: []
+    assert run(w) is None
+    assert spoken(w) == before and w.s3.json("/transcript.json") == json_before
+    assert media(w).status == "ready"
+    assert "kept" in jobs(w)["store"][2]
+
+
+@pytest.mark.parametrize("error", [ValueError("broken"), ConnectionError("away")],
+                         ids=["permanent", "transient"])
+def test_a_failed_re_run_leaves_the_file_ready(Session, two_track_source, stub, error):
+    w = _build_world(Session, two_track_source)
+    assert run(w) is None
+    before = spoken(w)
+
+    def boom():
+        raise error
+
+    reset_jobs(w)
+    stub.script[0] = boom
+    assert run(w) is not None
+    assert media(w).status == "ready" and spoken(w) == before
+
+
+def test_a_name_does_not_move_to_a_voice_that_barely_overlaps_it(
+        Session, two_track_source, stub, voices):
+    two_people_on_track_0(stub, voices)
+    w = _build_world(Session, two_track_source, speakers=False)
+    assert run(w) is None
+    _rename_voice(w, 1, "Clara")          # "Sehr gut." 1.0 - 1.9 s
+
+    reset_jobs(w)
+    # One voice now talks from 0.1 to 3.0 s, so Clara covers under half of it.
+    stub.script[0] = lambda: [_seg(0.1, 3.0, (0.1, 0.4, " Wie"), (1.0, 1.4, " Sehr"),
+                                   (2.6, 3.0, " lange."))]
+    voices.turns[0] = [(0, 4, "x")]
+    assert run(w) is None
+    assert [s for t, _v, s, _x in spoken(w) if t == 0] == [None]
+
+
+@pytest.mark.parametrize("off", [True, False], ids=["switched off", "failing"])
+def test_names_stay_when_a_re_run_cannot_tell_voices(
+        Session, two_track_source, stub, voices, off):
+    two_people_on_track_0(stub, voices)
+    w = _build_world(Session, two_track_source, speakers=False)
+    assert run(w) is None
+    bob, clara = _rename_voice(w, 0, "Bob"), _rename_voice(w, 1, "Clara")
+    before = spoken(w)
+
+    reset_jobs(w)
+    # Whisper hears both people on track 0 as one segment.
+    if off:
+        voices.reason = "switched off"
+    else:
+        voices.error = RuntimeError("model exploded")
+    assert run(w) is None
+    assert spoken(w) == before
+    assert {bob, clara} <= {s for _t, _v, s, _x in before}
+
+
+class _Killed(BaseException):
+    """The worker process dies: nothing in the task gets to handle it."""
+
+
+@pytest.mark.parametrize("kills", [1, 2], ids=["once", "until skipped"])
+def test_a_track_added_before_a_worker_kill_is_still_stored(
+        Session, two_track_source, stub, voices, kills):
+    w = _build_world(Session, two_track_source, speakers=False)
+    _map_tracks(w, 0)
+    assert run(w) is None
+    assert {t for t, *_ in spoken(w)} == {0}
+
+    _map_tracks(w, 1)
+    voices.error = _Killed()
+    for _ in range(kills):
+        with pytest.raises(_Killed):
+            run(w)
+    voices.error, before = None, len(voices.runs)
+    assert run(w) is None
+    assert {t for t, *_ in spoken(w)} == {0, 1}
+    # A successful run earlier does not count towards giving up.
+    assert (len(voices.runs) > before) == (kills == 1)
+
+
+def test_recognition_that_keeps_killing_the_worker_is_skipped(
+        Session, two_track_source, stub, voices):
+    from apps.api.models.snippet import SnippetJob, SnippetJobStatus
+    two_people_on_track_0(stub, voices)
+    w = _build_world(Session, two_track_source, speakers=False)
+    db = w.Session()
+    db.add(SnippetJob(media_file_id=w.media_file_id, stage="speakers",
+                      status=SnippetJobStatus.running, attempts=2))
+    db.commit()
+    db.close()
+    assert run(w) is None
+    assert voices.runs == [] and jobs(w)["speakers"][0] == "failed"
+    assert media(w).status == "ready" and len(spoken(w)) == 2

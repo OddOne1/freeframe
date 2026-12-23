@@ -100,6 +100,29 @@ def select_tracks(audio_streams, mapped_tracks) -> tuple[list[int], str]:
     return indexes, f"{reason}; using {indexes}"
 
 
+def select_general_tracks(audio_streams, mapped_tracks) -> tuple[list[int], str]:
+    """`select_tracks` for a file nobody laid out for transcription.
+
+    Every audio track is read: nothing says that a stereo or 5.1 track beside
+    a mono one is a mix of it, and the mono one may be silence or timecode.
+    Copies are skipped (`is_same_signal`) and words heard twice are dropped
+    (`drop_repeated_words`) once the audio has been looked at. A file whose
+    tracks are tagged with different languages is one programme dubbed: the
+    first track stands for all of them.
+    """
+    usable = [s for s in audio_streams or []
+              if isinstance(s, dict) and _track_index_of(s.get("audio_index")) is not None]
+    tracks = sorted({s["audio_index"] for s in usable})
+    if len(tracks) < 2 or any(_track_index_of(r) is not None for r in (mapped_tracks or [])):
+        return select_tracks(audio_streams, mapped_tracks)
+    languages = {
+        str(s.get("language")).lower() for s in usable if s.get("language")
+    } - {"und", "zxx", "mis", "mul"}
+    if len(languages) > 1:
+        return tracks[:1], f"{len(tracks)} tracks in {len(languages)} languages; using {tracks[:1]}"
+    return tracks, f"{len(tracks)} audio streams; using {tracks}"
+
+
 def audio_streams_from_ffprobe(payload) -> list[dict]:
     """``ffprobe -show_streams -of json`` output -> the audio_streams shape.
 
@@ -304,6 +327,56 @@ def _join_words(words: list[dict]) -> str:
     return "".join(str(w.get("word") or "") for w in words).strip()
 
 
+#: Consecutive words that count as somebody speaking, not as strays.
+KEEP_RUN_WORDS = 4
+
+
+def _runs(wanted: list) -> list[list[int]]:
+    """The stretches of consecutive True, as lists of indexes."""
+    runs: list = []
+    for i, k in enumerate(wanted):
+        if k and i and wanted[i - 1]:
+            runs[-1].append(i)
+        elif k:
+            runs.append([i])
+    return runs
+
+
+def _ends_sentence(word: dict) -> bool:
+    return str(word.get("word") or "").rstrip().endswith((".", "?", "!", "…"))
+
+
+def _keep_words(seg: dict, keep: Callable[[dict], bool], min_keep_ratio: float) -> Optional[dict]:
+    """The segment with only the words `keep` wants, or None when too few are left.
+
+    Under `min_keep_ratio` the survivors are normally stray words. But one
+    Whisper segment can span two people ("...what is it? Yes, sure. It is a
+    ..."), and the shorter part is real speech on this microphone: so a run
+    of KEEP_RUN_WORDS, or a whole sentence, stays even then.
+    """
+    words = [w for w in (seg.get("words") or []) if isinstance(w, dict)]
+    if not words:
+        return dict(seg)
+    wanted = [keep(w) for w in words]
+    kept = [w for w, k in zip(words, wanted) if k]
+    if len(kept) / len(words) < min_keep_ratio:
+        kept = []
+        for run in _runs(wanted):
+            whole = (_ends_sentence(words[run[-1]])
+                     and (run[0] == 0 or _ends_sentence(words[run[0] - 1])))
+            if len(run) >= KEEP_RUN_WORDS or whole:
+                kept.extend(words[i] for i in run)
+    if not kept:
+        return None
+    new_seg = dict(seg)
+    new_seg["words"] = [dict(w) for w in kept]
+    if len(kept) != len(words):
+        new_seg["text"] = _join_words(kept)
+        new_seg["start"] = float(kept[0]["start"])
+        new_seg["end"] = max(float(kept[-1]["end"]), new_seg["start"])
+    return new_seg
+
+
 def gate_words_by_track(
     track_words: dict,
     track_rms: dict,
@@ -317,7 +390,8 @@ def gate_words_by_track(
     the word's span is within ``margin_db`` of the loudest track over that
     same span. The speaker whose microphone it is will be the loudest; the
     others hear them several dB down. A segment is dropped when fewer than
-    ``min_keep_ratio`` of its words survive; a kept segment that lost words
+    ``min_keep_ratio`` of its words survive and they are only strays (see
+    `_keep_words`); a kept segment that lost words
     has its text rebuilt from the words that remain, and its start/end
     narrowed to them. A segment without word timings is gated as one word
     over its own span.
@@ -347,18 +421,82 @@ def gate_words_by_track(
                 if _keep(track, float(seg["start"]), float(seg["end"])):
                     kept_segments.append(dict(seg))
                 continue
-            kept = [w for w in words if _keep(track, float(w["start"]), float(w["end"]))]
-            if not kept or len(kept) / len(words) < min_keep_ratio:
-                continue
-            new_seg = dict(seg)
-            new_seg["words"] = [dict(w) for w in kept]
-            if len(kept) != len(words):
-                new_seg["text"] = _join_words(kept)
-                new_seg["start"] = float(kept[0]["start"])
-                new_seg["end"] = max(float(kept[-1]["end"]), new_seg["start"])
-            kept_segments.append(new_seg)
+            new_seg = _keep_words(
+                seg, lambda w: _keep(track, float(w["start"]), float(w["end"])), min_keep_ratio,
+            )
+            if new_seg is not None:
+                kept_segments.append(new_seg)
         out[track] = kept_segments
     return out
+
+
+# ── The same speech twice ────────────────────────────────────────────────────
+
+#: Frames both tracks are compared on: anything louder than this on either.
+_COPY_FLOOR_DB = -50.0
+#: How little the level difference may wander for two tracks to be one signal.
+#: A copy at another gain differs by a constant; two microphones in one room
+#: differ by several dB from word to word.
+_COPY_MAX_SPREAD_DB = 0.5
+_COPY_MIN_FRAMES = 10
+
+
+def is_same_signal(rms: list[float], other: list[float]) -> bool:
+    """Do two tracks carry one recording, apart from its gain? By level alone."""
+    if abs(len(rms) - len(other)) > 5:
+        return False
+    differences = [
+        _to_db(a) - _to_db(b) for a, b in zip(rms, other)
+        if max(_to_db(a), _to_db(b)) > _COPY_FLOOR_DB
+    ]
+    if len(differences) < _COPY_MIN_FRAMES:
+        return False
+    mean = math.fsum(differences) / len(differences)
+    spread = math.sqrt(math.fsum((d - mean) ** 2 for d in differences) / len(differences))
+    return spread <= _COPY_MAX_SPREAD_DB
+
+
+#: The same word on two tracks starts within this many seconds.
+_REPEAT_SECONDS = 0.4
+
+
+def _plain(word: dict) -> str:
+    return "".join(c for c in str(word.get("word") or "").lower() if c.isalnum())
+
+
+def drop_repeated_words(track_words: dict, track_rms: dict, min_keep_ratio: float,
+                        frame_ms: int = 100) -> dict:
+    """Keep a word heard on several tracks only where it is loudest.
+
+    What the bleed gate leaves: two microphones about equally far from one
+    person are within its margin, and both have the word. Same word, same
+    moment, another track louder: gone here. Segments are kept, dropped and
+    rebuilt as in `gate_words_by_track`; the input is never mutated.
+    """
+    if len(track_words) < 2:
+        return track_words
+    heard: dict = {}
+    for track, segments in track_words.items():
+        for seg in segments or []:
+            for w in seg.get("words") or []:
+                start = float(w["start"])
+                level = span_level_db(track_rms.get(track) or [], start, float(w["end"]), frame_ms)
+                heard.setdefault(_plain(w), []).append((start, track, level))
+
+    def _louder_elsewhere(track, w) -> bool:
+        start = float(w["start"])
+        own = span_level_db(track_rms.get(track) or [], start, float(w["end"]), frame_ms)
+        return bool(_plain(w)) and any(
+            t != track and abs(s - start) <= _REPEAT_SECONDS and (-level, t) < (-own, track)
+            for s, t, level in heard[_plain(w)]
+        )
+
+    return {
+        track: [kept for seg in segments or []
+                if (kept := _keep_words(seg, lambda w, t=track: not _louder_elsewhere(t, w),
+                                        min_keep_ratio)) is not None]
+        for track, segments in track_words.items()
+    }
 
 
 # ── Scope ────────────────────────────────────────────────────────────────────
@@ -399,7 +537,8 @@ def combined_segments(gated: dict) -> list[dict]:
 
     The shape transcript.json and captions.vtt have always had, so the
     existing transcript panel reads a multitrack file like any other:
-    ``{"id", "start", "end", "text"}``, ids renumbered from 0.
+    ``{"id", "start", "end", "text"}``, ids renumbered from 0, plus "voice"
+    where the speakers stage gave the segment one.
     """
     flat = []
     for track, segments in gated.items():
@@ -407,11 +546,12 @@ def combined_segments(gated: dict) -> list[dict]:
             text = (seg.get("text") or "").strip()
             if not text:
                 continue
-            flat.append((float(seg["start"]), int(track), float(seg["end"]), text))
+            flat.append((float(seg["start"]), int(track), float(seg["end"]), text, seg.get("voice")))
     flat.sort(key=lambda row: (row[0], row[1]))
     return [
-        {"id": i, "start": start, "end": end, "text": text}
-        for i, (start, _track, end, text) in enumerate(flat)
+        {"id": i, "start": start, "end": end, "text": text,
+         **({} if voice is None else {"voice": voice})}
+        for i, (start, _track, end, text, voice) in enumerate(flat)
     ]
 
 
