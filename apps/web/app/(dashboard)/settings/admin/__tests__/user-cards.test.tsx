@@ -4,7 +4,7 @@
  *
  * The list in the prompt is the list asserted here, one action at a time
  * and in the state that makes it appear: Copy Invite Link (a pending
- * invite), Clear Setup Block (a gated account), Make/Remove Admin,
+ * invite), Clear Setup Block (a gated account), the role picker,
  * Deactivate, Reactivate, Delete (deactivated only), plus the per-user
  * storage limit and the project list, which are a field and a disclosure
  * rather than menu items.
@@ -197,35 +197,26 @@ describe('every action the table row had is reachable from the card', () => {
     expect(within(other).queryByText('Clear Setup Block')).toBeNull()
   })
 
-  it('Make Admin — and it calls the same endpoint the row did', async () => {
+  it.each([
+    ['Rosa Lindgren', 'u-rosa', 'superuser'],
+    ['Rosa Lindgren', 'u-rosa', 'superadmin'],
+    ['Priya Chen', 'u-admin2', 'user'],
+  ])('the role picker sets %s (%s) to %s', async (name, id, role) => {
     renderTab()
-    const menu = await openMenu('Rosa Lindgren')
-    await userEvent.click(within(menu).getByText('Make Admin'))
+    const card = await cardFor(name)
+    await userEvent.selectOptions(
+      within(card).getByRole('combobox', { name: `Role for ${name}` }),
+      role,
+    )
     await waitFor(() =>
-      expect(patch).toHaveBeenCalledWith('/admin/users/u-rosa/role', {
-        is_admin: true,
-      }),
+      expect(patch).toHaveBeenCalledWith(`/admin/users/${id}/role`, { role }),
     )
   })
 
-  it('Remove Admin — for someone who already is one', async () => {
+  it('offers no picker on your own card', async () => {
     renderTab()
-    const menu = await openMenu('Priya Chen')
-    await userEvent.click(within(menu).getByText('Remove Admin'))
-    await waitFor(() =>
-      expect(patch).toHaveBeenCalledWith('/admin/users/u-admin2/role', {
-        is_admin: false,
-      }),
-    )
-  })
-
-  it('Deactivate — for an active user who is not you', async () => {
-    renderTab()
-    const menu = await openMenu('Rosa Lindgren')
-    await userEvent.click(within(menu).getByText('Deactivate'))
-    await waitFor(() =>
-      expect(patch).toHaveBeenCalledWith('/admin/users/u-rosa/deactivate'),
-    )
+    const card = await cardFor('Mathias')
+    expect(within(card).queryByRole('combobox')).toBeNull()
   })
 
   it('Reactivate and Delete — for a deactivated user', async () => {

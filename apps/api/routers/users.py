@@ -8,6 +8,7 @@ from ..schemas.auth import UserResponse, InviteRequest, UpdateProfileRequest, Co
 from ..models.user import User, UserStatus, UserGlobalRole
 from ..services import s3_service
 from ..middleware.auth import get_current_user
+from ..services.admin_guard import lock_admins_for_change
 from ..services.auth_service import hash_password, get_user_by_email, split_full_name
 from ..services.search import LIKE_ESCAPE, like_contains
 from ..services.owned_keys import new_avatar_key
@@ -193,7 +194,8 @@ def update_user(user_id: uuid.UUID, body: UpdateProfileRequest, db: Session = De
     return user
 
 @router.patch("/{user_id}/deactivate", response_model=UserResponse)
-def deactivate_user(user_id: uuid.UUID, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def deactivate_user(user_id: uuid.UUID, db: Session = Depends(get_db), current_user: User = Depends(require_admin)):
+    lock_admins_for_change(db, current_user, removed_id=user_id)
     user = db.query(User).filter(User.id == user_id, User.deleted_at.is_(None)).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -213,12 +215,13 @@ def reactivate_user(user_id: uuid.UUID, db: Session = Depends(get_db), _: User =
     return user
 
 @router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_user(user_id: uuid.UUID, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def delete_user(user_id: uuid.UUID, db: Session = Depends(get_db), current_user: User = Depends(require_admin)):
     """Soft-delete only -- deleted_at is read distinctly from status across
     auth (get_user_by_id), admin, and setup, so this endpoint's contract
     stays exactly as it was. Permanent deletion is a separate action: see
     POST /admin/users/{user_id}/purge (routers/admin.py), which is what the
     admin dashboard's Delete button actually calls."""
+    lock_admins_for_change(db, current_user, removed_id=user_id)
     user = db.query(User).filter(User.id == user_id, User.deleted_at.is_(None)).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")

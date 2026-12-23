@@ -31,6 +31,7 @@ import { CollapsibleSection } from "@/components/shared/collapsible-section";
 import { PlainTh, SortableTh, useSort } from "@/components/shared/sortable";
 import { useAuthStore } from "@/stores/auth-store";
 import type {
+  UserGlobalRole,
   UserStatus,
   AdminUser,
   AdminUserProjectSummary,
@@ -756,10 +757,60 @@ function UserGroupBlock({
 //   storage limit               the same field and Save button
 //   Copy Invite Link            ⋯ menu
 //   Clear Setup Block           ⋯ menu
-//   Make / Remove Admin         ⋯ menu
+//   Role picker                 beside the status chip
 //   Deactivate / Reactivate     ⋯ menu
 //   Delete                      ⋯ menu (deactivated, not yourself)
 //   "You"                       a chip, where the row has italic text
+
+const ROLE_OPTIONS: { value: UserGlobalRole; label: string; hint: string }[] = [
+  { value: "superadmin", label: "Admin", hint: "Full control of the server" },
+  { value: "superuser", label: "Superuser", hint: "Creates projects and invites people" },
+  { value: "user", label: "User", hint: "Cannot create projects or invite people to the server" },
+];
+
+/** The account role. Your own is a plain chip: the server refuses to let an
+ *  admin demote themselves. */
+function RolePicker({
+  u,
+  isSelf,
+  onChangeRole,
+  className,
+}: {
+  u: AdminUser;
+  isSelf: boolean;
+  onChangeRole: (userId: string, role: UserGlobalRole) => void;
+  className?: string;
+}) {
+  const current = ROLE_OPTIONS.find((o) => o.value === u.role) ?? ROLE_OPTIONS[2];
+
+  if (isSelf) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">
+        <Shield className="h-3 w-3" />
+        {current.label}
+      </span>
+    );
+  }
+
+  return (
+    <select
+      aria-label={`Role for ${u.name}`}
+      title={current.hint}
+      value={current.value}
+      onChange={(e) => onChangeRole(u.id, e.target.value as UserGlobalRole)}
+      className={cn(
+        "h-8 rounded-md border border-border bg-bg-secondary px-2 text-xs text-text-primary outline-none focus:border-accent",
+        className,
+      )}
+    >
+      {ROLE_OPTIONS.map((o) => (
+        <option key={o.value} value={o.value}>
+          {o.label}
+        </option>
+      ))}
+    </select>
+  );
+}
 
 function UserActionsMenu({
   u,
@@ -767,7 +818,6 @@ function UserActionsMenu({
   copied,
   onCopyInviteLink,
   onClearAccountGate,
-  onToggleAdmin,
   onDeactivate,
   onReactivate,
   onDelete,
@@ -777,7 +827,6 @@ function UserActionsMenu({
   copied: boolean;
   onCopyInviteLink: (u: AdminUser) => void;
   onClearAccountGate: (u: AdminUser) => void;
-  onToggleAdmin: (userId: string, isCurrentlyAdmin: boolean) => void;
   onDeactivate: (userId: string) => void;
   onReactivate: (userId: string) => void;
   onDelete: () => void;
@@ -790,10 +839,11 @@ function UserActionsMenu({
   const item =
     "flex min-h-11 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-text-secondary outline-none transition-colors cursor-pointer hover:bg-bg-hover hover:text-text-primary data-[highlighted]:bg-bg-hover data-[highlighted]:text-text-primary";
 
-  // Everything is self-only, so there is nothing to open: a card for
-  // yourself shows the "You" chip and no menu at all rather than a button
-  // that opens an empty sheet.
-  if (isSelf && !gated && !canInviteLink) return null;
+  // Nothing to open (your own card, or an invite with no link left): no menu
+  // at all rather than a button that opens an empty sheet.
+  const hasStatusAction =
+    !isSelf && (u.status === "active" || u.status === "deactivated");
+  if (!gated && !canInviteLink && !hasStatusAction) return null;
 
   return (
     <DropdownMenu.Root>
@@ -837,15 +887,6 @@ function UserActionsMenu({
               Clear Setup Block
             </DropdownMenu.Item>
           )}
-          {!isSelf && (
-            <DropdownMenu.Item
-              className={item}
-              onSelect={() => onToggleAdmin(u.id, u.role === "superadmin")}
-            >
-              <Shield className="h-4 w-4 text-text-tertiary" />
-              {u.role === "superadmin" ? "Remove Admin" : "Make Admin"}
-            </DropdownMenu.Item>
-          )}
           {!isSelf && u.status === "active" && (
             <DropdownMenu.Item
               className={cn(item, "text-status-error hover:text-status-error")}
@@ -886,7 +927,7 @@ function UserCard({
   copied,
   onCopyInviteLink,
   onClearAccountGate,
-  onToggleAdmin,
+  onChangeRole,
   onDeactivate,
   onReactivate,
 }: {
@@ -896,7 +937,7 @@ function UserCard({
   copied: boolean;
   onCopyInviteLink: (u: AdminUser) => void;
   onClearAccountGate: (u: AdminUser) => void;
-  onToggleAdmin: (userId: string, isCurrentlyAdmin: boolean) => void;
+  onChangeRole: (userId: string, role: UserGlobalRole) => void;
   onDeactivate: (userId: string) => void;
   onReactivate: (userId: string) => void;
 }) {
@@ -927,7 +968,6 @@ function UserCard({
           copied={copied}
           onCopyInviteLink={onCopyInviteLink}
           onClearAccountGate={onClearAccountGate}
-          onToggleAdmin={onToggleAdmin}
           onDeactivate={onDeactivate}
           onReactivate={onReactivate}
           onDelete={() => setDeleteOpen(true)}
@@ -935,16 +975,12 @@ function UserCard({
       </div>
 
       <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        {u.role === "superadmin" ? (
-          <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">
-            <Shield className="h-3 w-3" />
-            Admin
-          </span>
-        ) : (
-          <span className="inline-flex items-center rounded-full bg-bg-tertiary px-2 py-0.5 text-xs text-text-tertiary">
-            User
-          </span>
-        )}
+        <RolePicker
+          u={u}
+          isSelf={isSelf}
+          onChangeRole={onChangeRole}
+          className="h-11"
+        />
         {userStatusBadge(u.status)}
         {isSelf && (
           <span className="inline-flex items-center rounded-full bg-bg-tertiary px-2 py-0.5 text-xs italic text-text-tertiary">
@@ -1125,20 +1161,15 @@ export function UsersTab() {
     }
   };
 
-  const handleToggleAdmin = async (
-    userId: string,
-    isCurrentlyAdmin: boolean,
-  ) => {
+  const handleChangeRole = async (userId: string, role: UserGlobalRole) => {
     try {
-      await api.patch(`/admin/users/${userId}/role`, {
-        is_admin: !isCurrentlyAdmin,
-      });
-      mutate("/admin/users");
+      await api.patch(`/admin/users/${userId}/role`, { role });
     } catch (err: unknown) {
       const message =
         err instanceof Error ? err.message : "Failed to update user role";
       alert(message);
     }
+    mutate("/admin/users");
   };
 
   const [search, setSearch] = React.useState("");
@@ -1198,14 +1229,11 @@ export function UsersTab() {
         <UserProjects projects={u.projects} />
       </td>
       <td className="px-4 py-3">
-        {u.role === "superadmin" ? (
-          <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">
-            <Shield className="h-3 w-3" />
-            Admin
-          </span>
-        ) : (
-          <span className="text-xs text-text-tertiary">User</span>
-        )}
+        <RolePicker
+          u={u}
+          isSelf={u.id === user?.id}
+          onChangeRole={handleChangeRole}
+        />
       </td>
       <td className="px-4 py-3">{userStatusBadge(u.status)}</td>
       <td className="px-4 py-3 text-xs text-text-tertiary">
@@ -1256,15 +1284,6 @@ export function UsersTab() {
               <UserCheck className="h-3.5 w-3.5" /> Clear Setup Block
             </Button>
           )}
-          {u.id !== user?.id && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => handleToggleAdmin(u.id, u.role === "superadmin")}
-            >
-              {u.role === "superadmin" ? "Remove Admin" : "Make Admin"}
-            </Button>
-          )}
           {u.id !== user?.id && u.status === "active" ? (
             <Button
               variant="ghost"
@@ -1311,7 +1330,7 @@ export function UsersTab() {
       copied={copiedId === u.id}
       onCopyInviteLink={handleCopyInviteLink}
       onClearAccountGate={handleClearAccountGate}
-      onToggleAdmin={handleToggleAdmin}
+      onChangeRole={handleChangeRole}
       onDeactivate={handleDeactivate}
       onReactivate={handleReactivate}
     />
