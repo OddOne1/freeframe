@@ -623,7 +623,8 @@ class TestReadPaths:
     ):
         token = world["link"].token
         v2 = world["versions"][("clip", 2)]
-        listed = client.get(f"/share/{token}/comments").json()
+        of_v2 = f"/share/{token}/comments?version_id={v2.id}"
+        listed = client.get(of_v2).json()
         assert "a note on v2" in [c["body"] for c in listed]
 
         assert delete_version(client, world, "owner", world["clip"], v2).status_code == 204
@@ -631,6 +632,7 @@ class TestReadPaths:
         assert "a note on v2" not in [
             c["body"] for c in client.get(f"/share/{token}/comments").json()
         ]
+        assert client.get(of_v2).status_code == 404
         r = client.post(
             f"/share/{token}/comment",
             json={
@@ -642,6 +644,51 @@ class TestReadPaths:
             },
         )
         assert r.status_code == 400
+
+    def test_a_share_link_switches_between_versions(self, client, world):
+        token = world["link"].token
+        clip = world["clip"]
+        v1, v2, v3 = (world["versions"][("clip", n)] for n in (1, 2, 3))
+
+        listed = client.get(f"/share/{token}/versions/{clip.id}").json()
+        assert [v["version_number"] for v in listed] == [3, 2, 1]
+
+        def bodies(query=""):
+            return [c["body"] for c in client.get(f"/share/{token}/comments{query}").json()]
+
+        # Each version carries its own comments; no id means the latest.
+        assert bodies() == ["a note on v3"]
+        assert bodies(f"?version_id={v2.id}") == ["a note on v2"]
+
+        older = client.get(f"/share/{token}/stream/{clip.id}?version_id={v1.id}")
+        assert older.status_code == 200 and older.json()["version_id"] == str(v1.id)
+        latest = client.get(f"/share/{token}/stream/{clip.id}")
+        assert latest.json()["version_id"] == str(v3.id)
+
+    def test_a_share_link_with_versions_off_serves_only_the_latest(self, client, world):
+        link = world["link"]
+        link.show_versions = False
+        world["session"].commit()
+        token, clip = link.token, world["clip"]
+        v2, v3 = (world["versions"][("clip", n)] for n in (2, 3))
+
+        assert client.get(f"/share/{token}/versions/{clip.id}").json() == []
+        for url in (
+            f"/share/{token}/comments?version_id={v2.id}",
+            f"/share/{token}/stream/{clip.id}?version_id={v2.id}",
+        ):
+            assert client.get(url).status_code == 404, url
+        assert [c["body"] for c in client.get(f"/share/{token}/comments").json()] == ["a note on v3"]
+        assert client.get(f"/share/{token}/stream/{clip.id}?version_id={v3.id}").status_code == 200
+
+    def test_a_share_link_refuses_another_assets_version(self, client, world):
+        token, clip = world["link"].token, world["clip"]
+        foreign = uuid.uuid4()
+        for url in (
+            f"/share/{token}/comments?version_id={foreign}",
+            f"/share/{token}/stream/{clip.id}?version_id={foreign}",
+        ):
+            assert client.get(url).status_code == 404, url
 
     def test_the_lut_export_url_refuses_a_deleted_version(self, client, world):
         clip = world["clip"]

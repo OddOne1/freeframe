@@ -30,6 +30,15 @@ import { useShareSidebar, type FieldsVisibility, type ShareSidebar } from '@/com
 import { DownloadMenu } from '@/components/share/download-menu'
 import { SharePlayer } from '@/components/share/share-player'
 import { setShareLinkVisibility, shareFetch } from '@/lib/share-fetch'
+import dynamic from 'next/dynamic'
+import { useShareStream, useShareVersions } from '@/hooks/use-share-versions'
+import type { AssetVersion } from '@/types'
+
+// Loaded only when a link actually has versions to switch between.
+const ShareVersions = dynamic(
+  () => import('@/components/share/share-versions').then((m) => m.ShareVersions),
+  { ssr: false },
+)
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -289,6 +298,11 @@ interface ShareTopBarProps {
   showSidebarToggle: boolean
   onBack?: () => void
   branding: ProjectBranding | null
+  shareSession?: string | null
+  /** The version on screen, for the download. */
+  versionId?: string | null
+  /** The version switcher and compare button, when the link offers them. */
+  versionControls?: React.ReactNode
 }
 
 function ShareTopBar({
@@ -302,6 +316,9 @@ function ShareTopBar({
   showSidebarToggle,
   onBack,
   branding,
+  shareSession,
+  versionId,
+  versionControls,
 }: ShareTopBarProps) {
   const primaryColor = branding?.primary_color ?? '#7c3aed'
 
@@ -353,8 +370,11 @@ function ShareTopBar({
 
       {/* Right: download + panel toggle */}
       <div className="flex items-center gap-2 shrink-0">
+        {versionControls}
         <DownloadMenu
           token={token}
+          shareSession={shareSession}
+          versionId={versionId}
           assetId={assetId}
           variants={downloadVariants}
           iconOnly={false}
@@ -389,9 +409,14 @@ interface ShareMediaViewerProps {
   /** The transparency rendition, for a video with an alpha channel. */
   alphaStreamUrl?: string | null
   streamLoading: boolean
+  shareSession?: string | null
+  /** An older version is on screen: its own stream is shown, not the
+   *  asset-level thumbnail, which is the latest version's. */
+  olderVersionId?: string | null
+  olderPosterUrl?: string | null
 }
 
-function ShareMediaViewer({ asset, token, streamUrl, alphaStreamUrl, streamLoading }: ShareMediaViewerProps) {
+function ShareMediaViewer({ asset, token, streamUrl, alphaStreamUrl, streamLoading, shareSession, olderVersionId, olderPosterUrl }: ShareMediaViewerProps) {
   return (
     <div className="flex-1 flex items-center justify-center bg-black min-h-0 overflow-hidden">
       {asset.asset_type === 'video' && (
@@ -405,8 +430,11 @@ function ShareMediaViewer({ asset, token, streamUrl, alphaStreamUrl, streamLoadi
             </div>
           ) : streamUrl ? (
             <SharePlayer
+              key={olderVersionId ?? 'latest'}
               assetId={asset.id}
               streamUrl={streamUrl}
+              shareSession={shareSession}
+              posterUrl={olderPosterUrl}
               alphaStreamUrl={alphaStreamUrl ?? null}
               token={token}
             />
@@ -450,7 +478,8 @@ function ShareMediaViewer({ asset, token, streamUrl, alphaStreamUrl, streamLoadi
       {(asset.asset_type === 'image' || asset.asset_type === 'image_carousel') && (
         <div className="w-full h-full flex items-center justify-center p-4">
           <img
-            src={resolveApiMediaUrl(asset.thumbnail_url) || resolveApiMediaUrl(asset.stream_url) || `${API_URL}/share/${token}/thumbnail/${asset.id}`}
+            key={olderVersionId ?? 'latest'}
+            src={olderVersionId ? resolveApiMediaUrl(streamUrl) ?? undefined : resolveApiMediaUrl(asset.thumbnail_url) || resolveApiMediaUrl(asset.stream_url) || `${API_URL}/share/${token}/thumbnail/${asset.id}`}
             alt={asset.name}
             className="max-h-full max-w-full object-contain"
             onError={(e) => {
@@ -492,6 +521,8 @@ interface ShareRightPanelProps {
   onCommentPosted: () => void
   /** The shared visibility decision (§33) — this panel does not re-derive it. */
   sidebar: ShareSidebar
+  /** The version on screen: comments are listed and posted for it. */
+  versionId?: string | null
 }
 
 function ShareRightPanel({
@@ -502,6 +533,7 @@ function ShareRightPanel({
   commentRefreshKey,
   onCommentPosted,
   sidebar,
+  versionId,
 }: ShareRightPanelProps) {
   const { showTabSwitcher, showComments, activeTab, setActiveTab } = sidebar
 
@@ -561,6 +593,7 @@ function ShareRightPanel({
               token={token}
               shareSession={shareSession}
               refreshKey={commentRefreshKey}
+              versionId={versionId}
             />
 
             {/* Approval actions */}
@@ -584,6 +617,7 @@ function ShareRightPanel({
                 token={token}
                 shareSession={shareSession}
                 onCommentPosted={onCommentPosted}
+                versionId={versionId}
                 className="border-t border-white/[0.06] bg-[#141416]"
               />
             )}
@@ -681,6 +715,15 @@ function ShareViewer({
       .finally(() => setStreamLoading(false))
   }, [token, asset.asset_type, asset.stream_url, asset.id])
 
+  // Versions, newest first; empty unless the link offers a choice.
+  const versions = useShareVersions(token, asset.id, shareSession)
+  const [picked, setPicked] = React.useState<string | null>(null)
+  const [compareOpen, setCompareOpen] = React.useState(false)
+  const selected = versions.find((v) => v.id === picked) ?? versions[0] ?? null
+  const olderVersionId = selected && selected.id !== versions[0]?.id ? selected.id : null
+  const older = useShareStream(token, asset.id, olderVersionId, shareSession)
+  const selectVersion = React.useCallback((v: AssetVersion) => setPicked(v.id), [])
+
   const displayName = shareName || branding?.custom_title || 'FreeFrame'
 
   return (
@@ -697,18 +740,43 @@ function ShareViewer({
         showSidebarToggle={sidebar.showSidebar}
         onBack={onBack}
         branding={branding}
+        shareSession={shareSession}
+        versionId={selected?.id}
+        versionControls={
+          selected && (
+            <ShareVersions
+              standalone
+              token={token}
+              shareSession={shareSession}
+              asset={asset}
+              versions={versions}
+              currentId={selected.id}
+              onSelect={selectVersion}
+              permission={permission}
+              showComments={sidebar.showComments}
+              onCompareOpenChange={setCompareOpen}
+            />
+          )
+        }
       />
 
       {/* Main content: viewer + sidebar */}
       <div className="flex flex-1 overflow-hidden min-h-0">
         {/* Left: full-screen media viewer */}
-        <ShareMediaViewer
-          asset={asset}
-          token={token}
-          streamUrl={streamUrl}
-          alphaStreamUrl={alphaStreamUrl}
-          streamLoading={streamLoading}
-        />
+        {compareOpen ? (
+          <div className="flex-1" />
+        ) : (
+          <ShareMediaViewer
+            asset={asset}
+            token={token}
+            shareSession={shareSession}
+            olderVersionId={olderVersionId}
+            olderPosterUrl={olderVersionId ? older.thumbnailUrl : null}
+            streamUrl={olderVersionId ? older.url : streamUrl}
+            alphaStreamUrl={olderVersionId ? older.alphaUrl : alphaStreamUrl}
+            streamLoading={olderVersionId ? !older.url && !older.failed : streamLoading}
+          />
+        )}
 
         {/* §224 — the scrim, below `xl` only. */}
         {sidebar.showSidebar && sidebarOpen && (
@@ -728,6 +796,7 @@ function ShareViewer({
             commentRefreshKey={commentKey}
             onCommentPosted={() => setCommentKey((k) => k + 1)}
             sidebar={sidebar}
+            versionId={selected?.id}
           />
         )}
       </div>

@@ -30,8 +30,16 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
 const POLL_TIMEOUT_MS = 15 * 60 * 1000
 const POLL_INTERVAL_MS = 3000
 
-async function downloadRaw(token: string, assetId: string, shareSession?: string | null) {
-  const sp = shareSession ? `&share_session=${encodeURIComponent(shareSession)}` : ''
+/** `&version_id=…&share_session=…`, whichever of the two apply. */
+function extraParams(shareSession?: string | null, versionId?: string | null): string {
+  return (
+    (versionId ? `&version_id=${versionId}` : '') +
+    (shareSession ? `&share_session=${encodeURIComponent(shareSession)}` : '')
+  )
+}
+
+async function downloadRaw(token: string, assetId: string, shareSession?: string | null, versionId?: string | null) {
+  const sp = extraParams(shareSession, versionId)
   const res = await shareFetch(
     token,
     `${API_URL}/share/${token}/stream/${assetId}?download=true&variant=raw${sp}`,
@@ -46,11 +54,12 @@ async function downloadRendered(
   assetId: string,
   variant: DownloadVariant,
   shareSession?: string | null,
+  versionId?: string | null,
 ) {
   const sp = shareSession ? `&share_session=${encodeURIComponent(shareSession)}` : ''
   const start = await shareFetch(
     token,
-    `${API_URL}/share/${token}/export/${assetId}?variant=${variant}${sp}`,
+    `${API_URL}/share/${token}/export/${assetId}?variant=${variant}${extraParams(shareSession, versionId)}`,
     { method: 'POST' },
   )
   throwIfThrottled(start)
@@ -80,6 +89,7 @@ export function DownloadMenu({
   assetId,
   variants,
   shareSession,
+  versionId,
   className,
   iconOnly = true,
   label = 'Download',
@@ -88,6 +98,8 @@ export function DownloadMenu({
   assetId: string
   variants: DownloadVariant[]
   shareSession?: string | null
+  /** The version on screen. Without it the latest is downloaded. */
+  versionId?: string | null
   className?: string
   iconOnly?: boolean
   label?: string
@@ -100,15 +112,15 @@ export function DownloadMenu({
       setBusy(variant)
       setError(null)
       try {
-        if (variant === 'raw') await downloadRaw(token, assetId, shareSession)
-        else await downloadRendered(token, assetId, variant, shareSession)
+        if (variant === 'raw') await downloadRaw(token, assetId, shareSession, versionId)
+        else await downloadRendered(token, assetId, variant, shareSession, versionId)
       } catch (e) {
         setError(e instanceof Error ? e.message : 'Download failed')
       } finally {
         setBusy(null)
       }
     },
-    [token, assetId, shareSession],
+    [token, assetId, shareSession, versionId],
   )
 
   if (variants.length === 0) return null

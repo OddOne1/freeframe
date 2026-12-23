@@ -408,3 +408,13 @@ class ShareFieldsResponse(BaseModel):
     technical_metadata: Optional[dict] = None
     #: full only — parsed camera sidecar files (§20/§23).
     sidecars: Optional[list[dict]] = None
+
+
+class ShareVersionResponse(BaseModel):
+    """One version a share viewer may switch to. No author, no file names."""
+
+    id: uuid.UUID
+    version_number: int
+    created_at: datetime
+    fps: Optional[float] = None
+    duration_seconds: Optional[float] = None

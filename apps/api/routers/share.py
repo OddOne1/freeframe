@@ -32,7 +32,7 @@ from ..models.asset import AssetVersion, AssetType, MediaFile, ProcessingStatus
 from ..models.sidecar import SidecarFile
 from ..models.comment import Comment
 from ..services.asset_visibility import usable_asset_filter
-from ..services.asset_versions import live_version
+from ..services.asset_versions import latest_ready_version, live_version
 from ..models.zip_export import ZipExport, ZipExportStatus
 from ..services import zip_export_service as zx
 from ..services import zip_download, zip_stream
@@ -52,6 +52,7 @@ from ..schemas.share import (
     ShareLinkCreate,
     ShareLinkListItem,
     ShareLinkResponse,
+    ShareVersionResponse,
     ShareLinkUpdate,
     ShareFieldsResponse,
     ShareLinkValidateResponse,
@@ -306,6 +307,33 @@ def _get_latest_media_file(db: Session, asset_id: uuid.UUID) -> Optional[MediaFi
     ).order_by(AssetVersion.version_number.desc()).first()
     if not version:
         return None
+    return db.query(MediaFile).filter(MediaFile.version_id == version.id).first()
+
+
+def _viewable_version(db: Session, link: ShareLink, asset_id: uuid.UUID, version_id: uuid.UUID):
+    """The version of `asset_id` a viewer of this link may ask for by id.
+
+    It has to be a live, ready version of this asset, and on a link with
+    `show_versions` off only the latest one. Every refusal is the same 404,
+    so the answer says nothing about which versions exist.
+    """
+    version = live_version(db, asset_id, version_id)
+    if version and version.processing_status != ProcessingStatus.ready:
+        version = None
+    if version and not link.show_versions:
+        latest = latest_ready_version(db, asset_id)
+        if not latest or latest.id != version.id:
+            version = None
+    if not version:
+        raise HTTPException(status_code=404, detail="Version not found")
+    return version
+
+
+def _media_file_for(db: Session, link: ShareLink, asset_id: uuid.UUID, version_id: Optional[uuid.UUID]) -> Optional[MediaFile]:
+    """The media file to serve: the requested version's, else the latest ready one."""
+    if version_id is None:
+        return _get_latest_media_file(db, asset_id)
+    version = _viewable_version(db, link, asset_id, version_id)
     return db.query(MediaFile).filter(MediaFile.version_id == version.id).first()
 
 
@@ -1770,6 +1798,7 @@ def get_share_stream_url(
     share_session: Optional[str] = Query(None, alias="share_session"),
     download: bool = Query(default=False),
     variant: DownloadVariant = Query(default=DownloadVariant.raw),
+    version_id: Optional[uuid.UUID] = None,
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_user),
 ):
@@ -1797,7 +1826,7 @@ def get_share_stream_url(
     # Validate asset belongs to this share
     _validate_asset_in_share(db, link, asset)
 
-    media_file = _get_latest_media_file(db, asset.id)
+    media_file = _media_file_for(db, link, asset.id, version_id)
     if not media_file:
         raise HTTPException(status_code=404, detail="No ready media file found")
 
@@ -1873,6 +1902,36 @@ def get_share_stream_url(
     }
 
 
+@router.get("/share/{token}/versions/{asset_id}", response_model=list[ShareVersionResponse])
+def list_share_versions(
+    token: str,
+    asset_id: uuid.UUID,
+    share_session: Optional[str] = Query(None, alias="share_session"),
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    """The versions of one asset a viewer may switch between, newest first.
+
+    Empty when the link has `show_versions` off or there is only one ready
+    version: in both cases there is nothing to switch to.
+    """
+    link = validate_share_link_with_session(db, token, share_session=share_session, current_user=current_user)
+    asset = _get_asset(db, asset_id)
+    _validate_asset_in_share(db, link, asset)
+
+    result = []
+    for version in zx.selectable_versions(db, asset.id, allowed=bool(link.show_versions)):
+        media_file = db.query(MediaFile).filter(MediaFile.version_id == version.id).first()
+        result.append(ShareVersionResponse(
+            id=version.id,
+            version_number=version.version_number,
+            created_at=version.created_at,
+            fps=media_file.fps if media_file else None,
+            duration_seconds=media_file.duration_seconds if media_file else None,
+        ))
+    return result
+
+
 @router.get("/share/{token}/thumbnail/{asset_id}")
 def get_share_thumbnail_url(
     token: str,
@@ -1910,6 +1969,7 @@ def request_share_export(
     token: str,
     asset_id: uuid.UUID,
     variant: DownloadVariant = Query(...),
+    version_id: Optional[uuid.UUID] = None,
     share_session: Optional[str] = Query(None, alias="share_session"),
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_user),
@@ -1949,7 +2009,7 @@ def request_share_export(
             detail="Rendered downloads are only available for video",
         )
 
-    media_file = _get_latest_media_file(db, asset.id)
+    media_file = _media_file_for(db, link, asset.id, version_id)
     if not media_file or not media_file.s3_key_raw:
         raise HTTPException(status_code=404, detail="No source file found")
 

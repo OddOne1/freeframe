@@ -10,7 +10,9 @@ import React, {
   useState,
 } from "react";
 import { api } from "@/lib/api";
-import { readGuestIdentity } from "@/lib/guest-identity";
+import { fetchShareComments, postShareComment } from "@/lib/share-comments";
+import { fetchShareVersions } from "@/hooks/use-share-versions";
+import { shareFetch } from "@/lib/share-fetch";
 import { useReviewStore } from "@/stores/review-store";
 import type { AssetResponse, AssetVersion, Comment } from "@/types";
 
@@ -144,14 +146,9 @@ export function ReviewProvider({
         // Share mode: fetch stream info to build a pseudo asset
         const API_URL =
           process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-        const headers: Record<string, string> = {};
-        try {
-          const t = localStorage.getItem("ff_access_token");
-          if (t) headers["Authorization"] = `Bearer ${t}`;
-        } catch {}
-        const streamRes = await fetch(
+        const streamRes = await shareFetch(
+          shareToken,
           `${API_URL}/share/${shareToken}/stream/${assetId}?_=1${shareSessionParam}`,
-          { headers },
         );
         const streamData = streamRes.ok ? await streamRes.json() : null;
         // Build pseudo asset from available data
@@ -226,8 +223,13 @@ export function ReviewProvider({
         } else if (data.latest_version) {
           setCurrentVersionRef.current(data.latest_version);
         }
-      } else if (data.latest_version) {
-        setCurrentVersionRef.current(data.latest_version);
+      } else {
+        // Empty when the link has versions off or there is only one.
+        const shared = await fetchShareVersions(shareToken, assetId, shareSession);
+        if (!mountedRef.current || assetIdRef.current !== assetId) return;
+        setVersions(shared);
+        const latest = shared[0] ?? data.latest_version;
+        if (latest) setCurrentVersionRef.current(latest);
       }
     } catch (err) {
       if (!mountedRef.current || assetIdRef.current !== assetId) return;
@@ -239,18 +241,14 @@ export function ReviewProvider({
     try {
       let data: Comment[];
       if (shareToken) {
-        const API_URL =
-          process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-        const res = await fetch(
-          `${API_URL}/share/${shareToken}/comments?asset_id=${assetId}${shareSessionParam}`,
-        );
-        if (res.ok) {
-          const json = await res.json();
-          // Handle both formats: array directly or {comments: [...]}
-          data = Array.isArray(json) ? json : (json.comments ?? []);
-        } else {
-          data = [];
-        }
+        // Share comments are per version: the one selected on screen, or
+        // (before one is known) the server's default, the latest.
+        const selected = useReviewStore.getState?.()?.currentVersion;
+        const versionId = selected?.asset_id === assetId ? selected.id : undefined;
+        data = await fetchShareComments(shareToken, assetId, versionId, shareSession);
+        // A slow answer for the version just switched away from is dropped.
+        const now = useReviewStore.getState?.()?.currentVersion;
+        if (versionId && now?.id !== versionId) return;
       } else {
         data = await api.get<Comment[]>(`/assets/${assetId}/comments`);
       }
@@ -270,6 +268,19 @@ export function ReviewProvider({
   const refetchComments = useCallback(async () => {
     await fetchComments();
   }, [fetchComments]);
+
+  // Switching version on a share link reloads that version's comments, without
+  // putting the whole viewer back into its loading state.
+  const selectedVersionId = useReviewStore((s) => s?.currentVersion?.id);
+  const shownVersionRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!shareToken) return;
+    const previous = shownVersionRef.current;
+    shownVersionRef.current = selectedVersionId;
+    if (!previous || !selectedVersionId || previous === selectedVersionId) return;
+    setComments([]);
+    fetchComments();
+  }, [shareToken, selectedVersionId, fetchComments]);
 
   const refetchVersions = useCallback(async () => {
     if (shareToken) return;
@@ -354,36 +365,7 @@ export function ReviewProvider({
     async (payload: CreateCommentPayload): Promise<Comment> => {
       let comment: Comment;
       if (shareToken) {
-        const API_URL =
-          process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-        const headers: Record<string, string> = {
-          "Content-Type": "application/json",
-        };
-        try {
-          const t = localStorage.getItem("ff_access_token");
-          if (t) headers["Authorization"] = `Bearer ${t}`;
-        } catch {}
-        // Include guest identity if available (for non-authenticated users).
-        //
-        // §209 — read through the shared helper, and keyed per share token.
-        // This used to read one unscoped `ff_guest_identity`, so a name
-        // entered on one client's link travelled onto every other link the
-        // browser opened, and never expired. `readGuestIdentity` also
-        // applies the 30-day cap; the composer's gate is what decides
-        // whether to PROMPT, and this is only what the POST carries.
-        const guestFields: Record<string, string> = {};
-        const guest = readGuestIdentity(shareToken);
-        if (guest) {
-          guestFields.guest_name = guest.name;
-          guestFields.guest_email = guest.email;
-        }
-        const res = await fetch(`${API_URL}/share/${shareToken}/comment?_=1${shareSessionParam}`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ ...payload, ...guestFields, asset_id: assetId }),
-        });
-        if (!res.ok) throw new Error("Failed to post comment");
-        comment = await res.json();
+        comment = await postShareComment(shareToken, assetId, payload, shareSession);
       } else {
         comment = await api.post<Comment>(
           `/assets/${assetId}/comments`,

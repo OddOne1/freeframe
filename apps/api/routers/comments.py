@@ -42,7 +42,7 @@ from ..services.permissions import (
     validate_share_link_with_session,
 )
 from ..services.share_identity import ANONYMOUS_MENTION, ShareAuthorStyles
-from ..services.asset_versions import live_version
+from ..services.asset_versions import latest_ready_version, live_version
 from ..services.asset_visibility import version_is_live
 from ..tasks.email_tasks import send_mention_email, send_comment_email
 from ..services.notification_prefs import should_create_notification, should_send_email
@@ -620,7 +620,7 @@ def _share_visibility_filter(link: ShareLink):
     return Comment.visibility == "public"
 
 
-def _share_comment_tree(db: Session, link: ShareLink, asset_id: uuid.UUID, depth: int = 5):
+def _share_comment_tree(db: Session, link: ShareLink, asset_id: uuid.UUID, depth: int = 5, version_id: Optional[uuid.UUID] = None):
     """Every comment this link may show for `asset_id`, as (top_level, replies_by_parent).
 
     The visibility filter is applied at EVERY level, replies included: an
@@ -635,13 +635,18 @@ def _share_comment_tree(db: Session, link: ShareLink, asset_id: uuid.UUID, depth
     # listing is per ASSET, so a comment on a deleted version would
     # otherwise still be published to the link.
     live = version_is_live(Comment.version_id)
-    top_level = db.query(Comment).filter(
+    query = db.query(Comment).filter(
         Comment.asset_id == asset_id,
         Comment.parent_id.is_(None),
         Comment.deleted_at.is_(None),
         vis,
         live,
-    ).order_by(Comment.created_at).all()
+    )
+    # A comment belongs to the version it was made on. Replies follow their
+    # parent, so filtering the top level is enough.
+    if version_id is not None:
+        query = query.filter(Comment.version_id == version_id)
+    top_level = query.order_by(Comment.created_at).all()
 
     replies_by_parent: dict[uuid.UUID, list[Comment]] = {}
     level = top_level
@@ -808,10 +813,14 @@ def list_share_comments(
     token: str,
     asset_id: Optional[uuid.UUID] = None,
     share_session: Optional[str] = Query(None, alias="share_session"),
+    version_id: Optional[uuid.UUID] = None,
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Public endpoint — the comments a share link shows for one asset.
+
+    Only the comments of one version: `version_id`, or the latest ready one.
+    A link with `show_versions` off answers for the latest ready one only.
 
     §234 A/B — three gates this route did not have:
 
@@ -839,7 +848,13 @@ def list_share_comments(
         return []
     asset = validate_asset_in_share(db, link, target_asset_id)
 
-    top_level, replies_by_parent = _share_comment_tree(db, link, asset.id)
+    latest = latest_ready_version(db, asset.id)
+    shown_id = latest.id if latest else None
+    if version_id is not None and version_id != shown_id:
+        if not link.show_versions or not live_version(db, asset.id, version_id):
+            raise HTTPException(status_code=404, detail="Version not found")
+        shown_id = version_id
+    top_level, replies_by_parent = _share_comment_tree(db, link, asset.id, version_id=shown_id)
     comments = _flatten_share_comments(top_level, replies_by_parent)
     styles = _share_author_styles(db, link, comments)
     annotations = _get_annotations_map([c.id for c in comments], db)

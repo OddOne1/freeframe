@@ -91,21 +91,26 @@ export interface GuestCommentListProps {
    * because this listing is now behind the same gate as the media.
    */
   shareSession?: string | null
+  /** The version on screen; omitted, the server lists the latest one's. */
+  versionId?: string | null
 }
 
-export function GuestCommentList({ token, refreshKey, shareSession }: GuestCommentListProps) {
+export function GuestCommentList({ token, refreshKey, shareSession, versionId }: GuestCommentListProps) {
   const [comments, setComments] = React.useState<GuestComment[]>([])
   const [loading, setLoading] = React.useState(true)
 
   React.useEffect(() => {
     setLoading(true)
-    const sp = shareSession ? `?share_session=${encodeURIComponent(shareSession)}` : ''
-    shareFetch(token, `${API_URL}/share/${token}/comments${sp}`)
+    const params = new URLSearchParams()
+    if (versionId) params.set('version_id', versionId)
+    if (shareSession) params.set('share_session', shareSession)
+    const qs = params.toString() ? `?${params}` : ''
+    shareFetch(token, `${API_URL}/share/${token}/comments${qs}`)
       .then((r) => (r.ok ? r.json() : Promise.resolve([])))
       .then((data: GuestComment[]) => setComments(Array.isArray(data) ? data : []))
       .catch(() => setComments([]))
       .finally(() => setLoading(false))
-  }, [token, refreshKey, shareSession])
+  }, [token, refreshKey, shareSession, versionId])
 
   if (loading) {
     return (
