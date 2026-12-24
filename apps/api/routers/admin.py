@@ -18,6 +18,7 @@ from ..schemas.auth import (
     PurgeUserPreviewResponse, PurgeUserOwnedProject, PurgeUserOwnerCandidate, PurgeUserRequest,
 )
 from ..schemas.project import ProjectUpdate, AdminProjectResponse, TransferOwnershipRequest
+from ..services.admin_guard import lock_admins_for_change
 from ..services.auth_service import bump_token_version
 from ..services.storage_usage import storage_bytes_query
 from .hls_proxy import proxy_url_for
@@ -93,6 +94,7 @@ def deactivate_user(
             detail="You cannot deactivate yourself"
         )
 
+    lock_admins_for_change(db, current_user, removed_id=user_id)
     user = db.query(User).filter(User.id == user_id, User.deleted_at.is_(None)).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -264,29 +266,25 @@ def update_user_role(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Promote or demote a user to/from admin role. Only accessible by admins."""
-    if current_user.role != UserGlobalRole.superadmin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only admins can change user roles"
-        )
+    """Set a user's account role. Only admins may call this."""
+    _require_superadmin(current_user)
 
-    # Prevent admin from removing their own admin role
-    if user_id == current_user.id and not body.is_admin:
+    # Admins cannot take away their own admin role
+    if user_id == current_user.id and body.role != UserGlobalRole.superadmin:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="You cannot remove your own admin role"
         )
 
+    lock_admins_for_change(
+        db, current_user,
+        removed_id=None if body.role == UserGlobalRole.superadmin else user_id,
+    )
     user = db.query(User).filter(User.id == user_id, User.deleted_at.is_(None)).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    # This toggle predates the 3-tier role model (task 11) and stays
-    # binary -- "Remove Admin" lands on superuser, not user, so it never
-    # silently strips someone's existing ability to create/own projects.
-    # Demoting all the way to 'user' has no UI yet; not this endpoint's job.
-    user.role = UserGlobalRole.superadmin if body.is_admin else UserGlobalRole.superuser
+    user.role = body.role
     db.commit()
     db.refresh(user)
     return user

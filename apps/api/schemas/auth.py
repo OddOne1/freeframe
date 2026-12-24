@@ -574,7 +574,7 @@ class UpdateProfileRequest(BaseModel):
     avatar_url: str | None = None
 
 class UpdateUserRoleRequest(BaseModel):
-    is_admin: bool
+    role: UserGlobalRole
 
 class UpdateUserStorageLimitRequest(BaseModel):
     """A superadmin setting one user's personal storage budget.
