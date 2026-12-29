@@ -41,7 +41,13 @@ esac
 echo "→ Building for $ARCH (unsigned, this Mac only)…"
 node scripts/sync-tokens.js
 node scripts/sync-icons.js
-CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dir "$EB_ARCH" >/dev/null
+BUILD_LOG="$(mktemp)"
+if ! CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dir "$EB_ARCH" >"$BUILD_LOG" 2>&1; then
+  cat "$BUILD_LOG" >&2
+  echo "Build failed. Nothing was installed." >&2
+  exit 1
+fi
+rm -f "$BUILD_LOG"
 
 APP_SRC="$(find "$OUT" -maxdepth 1 -name '*.app' -print -quit)"
 if [[ -z "$APP_SRC" ]]; then
@@ -55,6 +61,17 @@ APP_NAME="$(basename "$APP_SRC")"
 # An ad-hoc signature ("-") needs no Apple account.
 echo "→ Ad-hoc signing…"
 codesign --force --deep --sign - "$APP_SRC"
+
+# Load the native transfer module with the built app's own runtime, before
+# the installed copy is touched.
+echo "→ Checking that direct transfers can load…"
+EXE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_SRC/Contents/Info.plist")"
+if ! ELECTRON_RUN_AS_NODE=1 "$APP_SRC/Contents/MacOS/$EXE" -e 'require(process.argv[1]); process.exit(0)' \
+    "$PWD/$APP_SRC/Contents/Resources/app.asar/node_modules/node-datachannel"; then
+  echo "The built app can't load its transfer module. Nothing was installed." >&2
+  echo "Run 'pnpm install' in apps/desktop, then try again." >&2
+  exit 1
+fi
 
 # A copy that is still running would be replaced underneath itself.
 if pgrep -f "$APP_NAME/Contents/MacOS" >/dev/null; then
