@@ -27,10 +27,15 @@ files:
   - package.json
 # node-datachannel (direct machine transfers) is a native module: its .node
 # binary has to live outside the asar to be dlopen'd. Both darwin-arm64 and
-# darwin-x64 packages are installed (package.json pnpm.supportedArchitectures)
-# so each half of the universal build finds its own.
+# darwin-x64 packages are installed (supportedArchitectures in
+# pnpm-workspace.yaml) so each half of the universal build finds its own.
+# They are also listed in package.json's optionalDependencies: electron-builder
+# doesn't find them through pnpm's layout otherwise, and leaves them out.
 asarUnpack:
   - "**/node_modules/@node-datachannel/**"
+
+# Fails the build if that binary didn't make it into the app.
+afterPack: build-resources/check-native.js
 
 mac:
   # Universal binary: current Apple Silicon Macs AND older Intel Macs still
@@ -40,6 +45,9 @@ mac:
       arch:
         - universal
   category: public.app-category.video
+  # The universal build carries both architectures' transfer binaries in each
+  # half, identical, so they are not to be merged.
+  x64ArchFiles: "**/node_modules/@node-datachannel/**"
   # 1024x1024 PNG; electron-builder turns it into the .icns on the Mac.
   # Built from apps/web/public/logo-icon.png on the app's own --bg-primary,
   # so the Dock, Finder and the Desktop alias show FreeFrame rather than

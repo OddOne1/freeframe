@@ -121,7 +121,8 @@ function createPeersService({ freeframe, settings, broadcast, getMainWindow }) {
     try {
       loadNdc();
     } catch (e) {
-      current = { enabled: false, reason: `Direct transfers aren't available in this build (${e.message}).` };
+      console.error("node-datachannel failed to load:", e);
+      current = { enabled: false, reason: "Direct transfers aren't available in this build. Update or reinstall the app." };
       return push();
     }
     const d = new PeerDirectory({
