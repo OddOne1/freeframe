@@ -20,6 +20,10 @@ const pkg = require("../package.json");
 
   assert.strictEqual(pkg.optionalDependencies["@node-datachannel/win32-x64-msvc"], pkg.dependencies["node-datachannel"]);
 
+  // Needed by node-datachannel itself; left out of the Windows build unless
+  // it is a direct dependency.
+  assert.ok(pkg.dependencies["detect-libc"], "detect-libc must be a direct dependency");
+
   const out = fs.mkdtempSync(path.join(os.tmpdir(), "ff-pack-"));
   const context = (arch) => ({ electronPlatformName: "darwin", arch, appOutDir: out, packager: { appInfo: { productFilename: "App" } } });
   const add = (arch) => {
