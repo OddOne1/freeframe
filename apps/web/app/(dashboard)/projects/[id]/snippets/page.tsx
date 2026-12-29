@@ -52,6 +52,7 @@ import { animateClipLayout } from "@/components/snippets/clip-grid-motion";
 import { clipDisplayVars } from "@/components/snippets/clip-display";
 import { ClipDisplayControls } from "@/components/snippets/clip-display-controls";
 import { HideConfirmBody, SnippetFilesTab } from "@/components/snippets/snippet-files-tab";
+import { OtherProjectFiles } from "@/components/snippets/other-project-files";
 import { SnippetSearchBox } from "@/components/snippets/snippet-search-box";
 import { SnippetSettingsDialog } from "@/components/snippets/snippet-settings-dialog";
 import { useSnippetAccess } from "@/components/snippets/use-snippet-access";
@@ -766,6 +767,8 @@ export default function SnippetsPage() {
           if (hiding) await hideSource(hiding);
         }}
       />
+
+      {q && <OtherProjectFiles projectId={projectId} query={query} />}
     </div>
   );
 

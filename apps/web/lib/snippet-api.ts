@@ -90,6 +90,10 @@ export const snippetKeys = {
   speakers: (projectId: string) => `/projects/${projectId}/snippet/speakers`,
   suggest: (projectId: string, q: string) =>
     `/projects/${projectId}/snippet/suggest?${new URLSearchParams({ q: q.trim() })}`,
+  otherFiles: (projectId: string, p: SnippetSearchParams) => {
+    const qs = searchQuery({ ...p, sort: undefined, group: undefined, page: undefined, page_size: undefined })
+    return `/projects/${projectId}/snippet/search/other?${qs}`
+  },
   search: (projectId: string, p: SnippetSearchParams) => {
     const qs = searchQuery(p)
     return `/projects/${projectId}/snippet/search${qs ? `?${qs}` : ''}`
