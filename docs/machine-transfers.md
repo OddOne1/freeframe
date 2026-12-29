@@ -25,6 +25,7 @@ FreeFrame Desktop can send files straight from one Mac to another. Everyone sign
    - The listener exists only while an accepted transfer waits for its connection, on a random port, and takes one sender.
    - With several network ports (say Wi-Fi and 10GbE) the faster one that both Macs share is tried first.
    - If no connection can be made (firewall, different networks, an older app on either end), the bytes go over the data channel as before. The FreeFrame server is not involved and needs no update.
+   - If the connection drops, or goes silent for 15 s, the transfer carries on over the data channel from what is already on disk.
 
 ### Safety codes
 
