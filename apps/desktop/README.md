@@ -119,7 +119,7 @@ pnpm install:mac            # → ~/Applications + a Desktop shortcut
 pnpm install:mac --system   # → /Applications instead
 ```
 
-`scripts/install-mac.sh` builds for the Mac it runs on (Apple Silicon or Intel), ad-hoc signs the bundle (no Apple account needed), copies it into Applications, registers it with Spotlight/Launchpad and puts a Finder alias on the Desktop. Running it again replaces the installed copy, quitting it first if it is open. A build made locally carries no quarantine flag, so Gatekeeper lets it open without a password. **This is for your own machine only** — anyone else still needs the signed, notarized build described below.
+`scripts/install-mac.sh` builds for the Mac it runs on (Apple Silicon or Intel), ad-hoc signs the bundle (no Apple account needed), copies it into Applications, registers it with Spotlight/Launchpad and puts a Finder alias on the Desktop. Running it again replaces the installed copy, quitting it first if it is open. The build copy under `dist/` is removed after a successful install, so search shows the app only once. A build made locally carries no quarantine flag, so Gatekeeper lets it open without a password. **This is for your own machine only** — anyone else still needs the signed, notarized build described below.
 
 The bundle has the FreeFrame icon (`build-resources/icon.png`, the web app's `logo-icon.png` on `--bg-primary`) and a real application menu: Settings… (⌘,), Show Main Window (⌘1), the standard Edit menu, and Help → Open FreeFrame in Browser / Show Transfer Logs. Launching the app while it is already open brings the existing window forward instead of starting a second copy.
 
