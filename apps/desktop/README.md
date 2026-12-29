@@ -161,3 +161,10 @@ Checklist, in order:
 5. `npm run build:mac` (universal, signed, notarized) — the resulting `.dmg` is what actually satisfies the "no admin, no Settings" requirement. `npm run build:mac:unsigned` exists for local testing only; never hand that build to anyone else.
 
 Until step 1 happens, real feature work (volume detection, copy engine, checksums) can and should continue — none of it depends on having a signing identity. Signing/notarization is the last-mile step before the first build leaves this machine, not a blocker on writing the app itself.
+
+## Windows test build
+
+For trying machine transfers against a Mac only. Not a supported Windows app:
+camera offload, drive handling and eject are Mac-only. The "Windows test build"
+workflow builds, smoke-tests and uploads the zip. Unzip it to a fixed folder
+and run the `.exe` inside; it is unsigned.

@@ -87,12 +87,21 @@ function safeRelSegments(rel) {
   return segs;
 }
 
+/** A name from a Mac that Windows can't create (":" would even write into a
+ * hidden NTFS stream): swap the offending characters for "_". */
+function localName(segment, platform = process.platform) {
+  if (platform !== "win32") return segment;
+  const s = segment.replace(/[<>:"|?*\x00-\x1f]/g, "_").replace(/[. ]+$/, (m) => "_".repeat(m.length));
+  return /^(con|prn|aux|nul|com\d|lpt\d)( *\.|$)/i.test(s) ? `_${s}` : s;
+}
+
 function resolveInside(destDir, rel) {
   const segs = safeRelSegments(rel);
   if (!segs) return null;
   const root = path.resolve(destDir);
-  const full = path.resolve(root, ...segs);
-  if (!full.startsWith(root + path.sep)) return null;
+  const full = path.resolve(root, ...segs.map((s) => localName(s)));
+  // A drive or filesystem root already ends in the separator.
+  if (!full.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) return null;
   return full;
 }
 
@@ -354,6 +363,7 @@ class PeerTransfers extends EventEmitter {
     s.offsets = offsets;
     s.resumedBytes = offsets.reduce((a, b) => a + b, 0);
     s.state = "transferring";
+    s.dataStartedAt = Date.now();
     let offer;
     if (s.senderFast && this.fastPath && s.route !== "relay") {
       try {
@@ -746,6 +756,7 @@ class PeerTransfers extends EventEmitter {
           return this.protocolError(s, "bad accept");
         }
         s.state = "transferring";
+        s.dataStartedAt = Date.now();
         s.files.forEach((f, i) => {
           const o = Number(msg.offsets[i]);
           f.offset = Number.isInteger(o) && o >= 0 && o <= f.size ? o : 0;
@@ -897,7 +908,8 @@ class PeerTransfers extends EventEmitter {
         const seen = new Set();
         for (const f of msg.files) {
           if (!f || !safeRelSegments(f.rel) || !Number.isSafeInteger(f.size) || f.size < 0) return this.protocolError(s, "unsafe file name");
-          const key = f.rel.normalize("NFC").toLowerCase();
+          // Compared as it will be written, so two names can't land on one file.
+          const key = f.rel.split("/").map((s) => localName(s)).join("/").normalize("NFC").toLowerCase();
           if (seen.has(key)) return this.protocolError(s, "duplicate file name");
           seen.add(key);
           files.push({ rel: f.rel, size: f.size });
@@ -1089,6 +1101,7 @@ function publicView(s) {
     destDir: s.destDir || null,
     pulled: Boolean(s.pulled),
     startedAt: s.startedAt,
+    dataStartedAt: s.dataStartedAt || null,
     finishedAt: s.finishedAt || null,
   };
 }
@@ -1097,6 +1110,7 @@ module.exports = {
   PeerTransfers,
   collectFiles,
   safeRelSegments,
+  localName,
   resolveInside,
   toNdcIceServers,
   routeFromPair,

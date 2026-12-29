@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      detect-libc:
+        specifier: 2.1.2
+        version: 2.1.2
       lucide:
         specifier: 0.511.0
         version: 0.511.0
@@ -32,6 +35,9 @@ importers:
         specifier: 0.33.7
         version: 0.33.7
       '@node-datachannel/darwin-x64':
+        specifier: 0.33.7
+        version: 0.33.7
+      '@node-datachannel/win32-x64-msvc':
         specifier: 0.33.7
         version: 0.33.7
 

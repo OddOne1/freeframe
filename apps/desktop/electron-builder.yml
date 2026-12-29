@@ -37,6 +37,17 @@ asarUnpack:
 # Fails the build if that binary didn't make it into the app.
 afterPack: build-resources/check-native.js
 
+# Windows: a TEST build only, for trying transfers against a Mac. A zip to
+# unpack and run, unsigned. Not an installer: a fixed folder keeps the
+# Windows Firewall permission from being asked again on every start.
+win:
+  target:
+    - target: zip
+      arch:
+        - x64
+  icon: build-resources/icon.png
+  artifactName: "FreeFrame-Desktop-test-windows-x64.${ext}"
+
 mac:
   # Universal binary: current Apple Silicon Macs AND older Intel Macs still
   # in service in production/post environments both need to just work.
