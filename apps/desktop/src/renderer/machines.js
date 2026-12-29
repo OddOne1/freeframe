@@ -158,7 +158,7 @@
     if (t.route && ROUTE[t.route]) {
       const r = el("span", `m-route r-${t.route}`);
       r.appendChild(ico(ROUTE[t.route][1]));
-      r.appendChild(el("span", null, ROUTE[t.route][0]));
+      r.appendChild(el("span", null, ROUTE[t.route][0] + (t.fast ? " · TCP" : "")));
       head.appendChild(r);
     }
     row.appendChild(head);
@@ -175,6 +175,10 @@
     if (t.state === "transferring") status = `${fmt(t.doneBytes)} of ${fmt(t.totalBytes)}`;
     if (t.resumedBytes && t.state !== "done") status += ` (resumed from ${fmt(t.resumedBytes)})`;
     foot.appendChild(el("span", t.state === "failed" ? "m-err" : "m-dim", t.error ? `${status}: ${t.error}` : status));
+    // Average since the bytes started moving, not counting what was resumed.
+    const secs = t.dataStartedAt ? ((t.finishedAt || Date.now()) - t.dataStartedAt) / 1000 : 0;
+    const moved = t.doneBytes - (t.resumedBytes || 0);
+    if (secs > 0 && moved > 0) foot.appendChild(el("span", "m-dim", ` · ${fmt(moved / secs)}/s`));
     foot.appendChild(el("span", "spacer"));
     const live = ["connecting", "waiting-accept", "transferring"].includes(t.state);
     if (live) {
@@ -182,7 +186,7 @@
       c.addEventListener("click", () => api.peersCancel(t.sid));
       foot.appendChild(c);
     } else if (t.role === "receive" && t.destDir && t.filesOk) {
-      const s = el("button", null, "Show in Finder");
+      const s = el("button", null, navigator.platform.startsWith("Win") ? "Show folder" : "Show in Finder");
       s.addEventListener("click", () => api.peersReveal(t.sid));
       foot.appendChild(s);
     }

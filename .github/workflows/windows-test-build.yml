@@ -1,0 +1,49 @@
+# A Windows TEST build of the desktop app, for trying transfers against a Mac.
+# The zip is attached to the run as an artifact.
+name: Windows test build
+
+on:
+  pull_request:
+    paths: ["apps/desktop/**", "packages/design-tokens/**", ".github/workflows/windows-test-build.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows test build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - run: pnpm install --frozen-lockfile
+      - name: Transfer tests on Windows
+        run: |
+          node scripts/test-windows-names.js
+          node scripts/test-packaging.js
+          node scripts/test-peer-transfer.js
+      - name: Build
+        run: pnpm run build:win:test
+      - name: Start the packaged app and transfer from it
+        run: node scripts/smoke-windows.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FreeFrame-Desktop-test-windows-x64
+          path: apps/desktop/dist/FreeFrame-Desktop-test-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-screenshot
+          path: apps/desktop/dist/smoke

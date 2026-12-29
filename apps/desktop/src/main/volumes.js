@@ -106,6 +106,8 @@ function classify(info) {
  * returned with best-effort info rather than dropped silently. */
 async function listVolumes() {
   const volumesDir = "/Volumes";
+  // Only macOS has /Volumes; elsewhere (the Windows test build) list nothing.
+  if (process.platform === "win32") return [];
   const entries = await fs.readdir(volumesDir, { withFileTypes: true });
   const mountPoints = entries.filter((e) => e.isDirectory() || e.isSymbolicLink()).map((e) => path.join(volumesDir, e.name));
 

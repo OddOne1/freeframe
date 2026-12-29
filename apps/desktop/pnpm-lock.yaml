@@ -34,6 +34,9 @@ importers:
       '@node-datachannel/darwin-x64':
         specifier: 0.33.7
         version: 0.33.7
+      '@node-datachannel/win32-x64-msvc':
+        specifier: 0.33.7
+        version: 0.33.7
 
 packages:
 
