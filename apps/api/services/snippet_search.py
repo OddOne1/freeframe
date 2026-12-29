@@ -42,8 +42,9 @@ from dataclasses import dataclass, field, replace
 from typing import Optional
 
 from sqlalchemy import exists, func, literal, or_, select, text, true, tuple_
+from sqlalchemy.orm import aliased
 
-from ..models.asset import Asset, AssetType, AssetVersion, MediaFile
+from ..models.asset import Asset, AssetType, AssetVersion, MediaFile, ProcessingStatus
 from ..models.snippet import (
     Snippet, SnippetSpeaker, SnippetStatus, TranscriptSegment, TranscriptWord,
     general_transcript_clause,
@@ -64,6 +65,8 @@ CONTEXT_SEGMENTS = 4
 SNIPPET_SCAN_CAP = 5_000
 #: Most transcript hits turned into moments for one search, best first.
 MOMENT_HIT_CAP = 300
+#: Most hits listed from the project's other files.
+OTHER_HIT_CAP = 20
 
 #: Suggest returns at most this many names and this many topics.
 SUGGEST_LIMIT = 6
@@ -115,6 +118,34 @@ def project_media_files(project_id):
         .join(AssetVersion, AssetVersion.id == MediaFile.version_id)
         .join(Asset, Asset.id == AssetVersion.asset_id)
         .where(Asset.project_id == project_id)
+    )
+
+
+def own_files(project_id):
+    """The project's media files that SocialSnippet's own results come from.
+
+    Files outside SocialSnippet also have transcripts once every transcript
+    is stored (models/snippet.general_transcript_clause). They are not ours.
+    """
+    return project_media_files(project_id).where(~general_transcript_clause(MediaFile.id))
+
+
+def other_files(project_id):
+    """The rest: files transcribed outside SocialSnippet, newest version only.
+
+    Only the newest, because a result opens the asset, which shows that one.
+    """
+    newer = aliased(AssetVersion)
+    return project_media_files(project_id).where(
+        general_transcript_clause(MediaFile.id),
+        AssetVersion.deleted_at.is_(None),
+        AssetVersion.processing_status == ProcessingStatus.ready,
+        ~exists().where(
+            newer.asset_id == AssetVersion.asset_id,
+            newer.version_number > AssetVersion.version_number,
+            newer.deleted_at.is_(None),
+            newer.processing_status == ProcessingStatus.ready,
+        ),
     )
 
 
@@ -516,8 +547,10 @@ def _pad(sentences, i: int, terms, duration_ms: Optional[int]) -> tuple:
     return words[0]["start_ms"], words[-1]["end_ms"], join_words(words)
 
 
-def _moments(db, project_id, p: SearchParams, terms) -> tuple:
+def _moments(db, project_id, p: SearchParams, terms, scope=None) -> tuple:
     """([Hit], capped): transcript hits that no snippet covers.
+
+    `scope` is the SELECT of media files to read; by default SocialSnippet's.
 
     None at all when the search filters on something a moment does not
     have (topic, source, status): it could never match.
@@ -532,8 +565,7 @@ def _moments(db, project_id, p: SearchParams, terms) -> tuple:
         seg.visible(db)
         .with_entities(seg.id, seg.media_file_id, seg.track_index, seg.seq,
                        seg.start_ms, seg.end_ms, seg.speaker_id, seg.text_current, ts_rank)
-        .filter(seg.media_file_id.in_(project_media_files(project_id)),
-                ~general_transcript_clause(seg.media_file_id),
+        .filter(seg.media_file_id.in_(scope if scope is not None else own_files(project_id)),
                 seg.search_vector.op("@@")(tsq))
     )
     if p.speaker_ids:
@@ -631,7 +663,7 @@ def _moments(db, project_id, p: SearchParams, terms) -> tuple:
     return out, capped
 
 
-def _close_matches(db, project_id, p: SearchParams, found: list) -> list:
+def _close_matches(db, project_id, p: SearchParams, found: list, scope=None) -> list:
     """[Hit]: clips and moments that mean something close to the query.
 
     Never repeats what the keywords found, obeys every filter, and ranks
@@ -641,10 +673,8 @@ def _close_matches(db, project_id, p: SearchParams, found: list) -> list:
     q = (p.q or "").strip()
     if not q:
         return []
-    scope = project_media_files(project_id)
-    # Files outside SocialSnippet also have transcripts once every transcript
-    # is stored (models/snippet.general_transcript_clause). They are not ours.
-    scope = scope.where(~general_transcript_clause(MediaFile.id))
+    if scope is None:
+        scope = own_files(project_id)
     chunks = ai_search.similar_chunks(db, scope, q)
     if not chunks:
         return []
@@ -771,6 +801,25 @@ def _sort_key(sort: str, files):
         return lambda h: (-h.duration_ms, place(h))
     # relevance. With no query every rank is 0, so this is best-scored first.
     return lambda h: (-h.rank, nulls_last_desc(h.quality), place(h))
+
+
+def search_other_files(db, project_id, p: SearchParams) -> tuple:
+    """([Hit], files, speakers, more): the list under SocialSnippet's results.
+
+    Matched by exact words, then by meaning, in the project's other
+    transcripts. They have no stored clips, so every hit is a moment, and a
+    filter on topic, source or status leaves the list empty.
+    """
+    speakers = roster(db, project_id)
+    if p.topics or p.sources or p.statuses:
+        return [], {}, speakers, False
+    scope = other_files(project_id)
+    hits, capped = _moments(db, project_id, p, query_terms(p.q), scope)
+    hits += _close_matches(db, project_id, p, hits, scope)
+    hits.sort(key=lambda h: (-h.rank, str(h.media_file_id), h.start_ms))
+    more = capped or len(hits) > OTHER_HIT_CAP
+    hits = hits[:OTHER_HIT_CAP]
+    return hits, file_infos(db, [h.media_file_id for h in hits]), speakers, more
 
 
 def search(db, project_id, p: SearchParams) -> SearchResult:

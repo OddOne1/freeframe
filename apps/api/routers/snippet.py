@@ -57,7 +57,7 @@ from ..models.snippet import (
 )
 from ..models.user import User
 from ..schemas.snippet import (
-    Clip, ClipGroup, DetectSummary, SearchOut, SnippetAiStatusOut, SnippetFilesOut, SnippetHideIn, SnippetHideItem,
+    Clip, ClipGroup, DetectSummary, OtherSearchOut, SearchOut, SnippetAiStatusOut, SnippetFilesOut, SnippetHideIn, SnippetHideItem,
     SnippetHideOut, SnippetPatch, SnippetProcessIn, SnippetProcessItem,
     SnippetProcessOut, SnippetSettingsOut, SnippetSettingsPatch, SnippetSourceLiteral,
     SnippetStatusLiteral, SpeakerIn, SpeakerOut, SuggestOut, TrackOut, TrackSpeakerIn,
@@ -684,6 +684,33 @@ def search(
                              for h in hits])
             for key, label, hits in result.groups
         ],
+    )
+
+
+@router.get("/projects/{project_id}/snippet/search/other", response_model=OtherSearchOut)
+def search_other(
+    project_id: uuid.UUID,
+    q: str = Query(min_length=1, max_length=200),
+    speaker_id: list[uuid.UUID] = Query(default=[]),
+    topic: list[str] = Query(default=[]),
+    min_ms: Optional[int] = Query(default=None, ge=0),
+    max_ms: Optional[int] = Query(default=None, ge=0),
+    source: list[SnippetSourceLiteral] = Query(default=[]),
+    status: list[SnippetStatusLiteral] = Query(default=[]),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Passages in the project's other transcripts (not SocialSnippet's)."""
+    _require_member(db, project_id, current_user, ProjectRole.viewer)
+    _require_enabled(db, project_id)
+    hits, files, speakers, more = snippet_search.search_other_files(
+        db, project_id, snippet_search.SearchParams(
+            q=q, speaker_ids=speaker_id, topics=topic, min_ms=min_ms, max_ms=max_ms,
+            sources=list(source), statuses=list(status),
+        ))
+    urls = _UrlCache()
+    return OtherSearchOut(
+        items=[_clip(h, files[h.media_file_id], speakers, urls) for h in hits], more=more,
     )
 
 

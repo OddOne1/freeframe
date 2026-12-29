@@ -562,3 +562,52 @@ def test_the_answer_schema_asks_for_the_reason_first():
     """The grammar follows this order; a score given before its reason is a guess."""
     assert list(ai_judge.SCHEMA["properties"])[:2] == ["reason", "score"]
     json.dumps(ai_judge.SCHEMA)
+
+
+def _make_ordinary(db, mf):
+    from apps.api.models.snippet import SnippetJob, SnippetJobStatus
+
+    db.query(SnippetJob).filter_by(media_file_id=mf.id).delete()
+    db.add(SnippetJob(media_file_id=mf.id, stage="general:persist", status=SnippetJobStatus.done))
+    db.commit()
+
+
+def _other(api, world, user, project=None, **params):
+    r = api.as_(user).get(f"/projects/{(project or world.A).id}/snippet/search/other", params=params)
+    assert r.status_code == 200, r.text
+    return r.json()["items"]
+
+
+def test_other_files_are_listed_apart_by_words_and_by_meaning(pg, world, ai, tasks, api):
+    index_all(pg, tasks)
+    # Still SocialSnippet's own file: not one of the others.
+    assert _other(api, world, world.viewer, q="volcano") == []
+    _make_ordinary(pg, world.beta_mf)
+
+    said = _other(api, world, world.viewer, q="volcano")
+    assert [(i["asset_name"], i["match"]) for i in said][0] == ("Beta.wav", "keyword")
+    meant = _other(api, world, world.viewer, q="lava")
+    assert meant and {(i["asset_name"], i["match"]) for i in meant} == {("Beta.wav", "meaning")}
+    assert _search(api, world, world.viewer, q="volcano") == []
+    # A clip filter has nothing to match on an ordinary file.
+    assert _other(api, world, world.viewer, q="volcano", source="keyword") == []
+
+    ai.offline = True
+    assert _other(api, world, world.viewer, q="volcano")
+    assert _other(api, world, world.viewer, q="lava") == []
+
+
+def test_other_files_stay_inside_the_project_and_its_newest_version(pg, world, ai, tasks, api):
+    from apps.api.models.asset import AssetVersion, ProcessingStatus
+
+    _make_ordinary(pg, world.beta_mf)
+    r = api.as_(world.outsider).get(
+        f"/projects/{world.A.id}/snippet/search/other", params={"q": "volcano"})
+    assert r.status_code == 404
+    assert _other(api, world, world.outsider, project=world.B, q="volcano") == []
+
+    old = pg.get(AssetVersion, world.beta_mf.version_id)
+    pg.add(AssetVersion(asset_id=old.asset_id, version_number=old.version_number + 1,
+                        processing_status=ProcessingStatus.ready, created_by=old.created_by))
+    pg.commit()
+    assert _other(api, world, world.viewer, q="volcano") == []

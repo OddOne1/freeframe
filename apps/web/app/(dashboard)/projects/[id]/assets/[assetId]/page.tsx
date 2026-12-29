@@ -1105,6 +1105,18 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
     }
   }, [comments, searchParams, seekTo, setFocusedCommentId, setActiveAnnotation])
 
+  // ?t=seconds opens paused at that moment (a SocialSnippet search result).
+  const startAt = searchParams.get('t')
+  const startedRef = useRef<string | null>(null)
+  useEffect(() => {
+    const seconds = Number(startAt)
+    if (startAt === null || !Number.isFinite(seconds) || seconds < 0) return
+    // Once per visit, and only when this asset's version is the one shown.
+    if (!asset || currentVersion?.asset_id !== asset.id || startedRef.current === asset.id) return
+    startedRef.current = asset.id
+    seekTo(seconds, true)
+  }, [startAt, asset, currentVersion, seekTo])
+
   // Asset navigation
   const currentIndex = allAssets?.findIndex((a) => a.id === asset?.id) ?? -1
   const totalAssets = allAssets?.length ?? 0

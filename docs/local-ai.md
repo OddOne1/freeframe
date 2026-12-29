@@ -10,6 +10,11 @@ Two things, both on your own server. No transcript leaves it.
   once from each. It is off per project until the owner turns it on in the
   SocialSnippet settings.
 
+In projects with SocialSnippet on, a second list under the results, "Other
+project files", finds passages in the transcripts of files outside SocialSnippet,
+by exact words and by meaning. A result opens the file at that moment. The exact
+words work without the AI.
+
 ## Switching it on
 
 In `.env.prod`:

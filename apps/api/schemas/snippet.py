@@ -241,6 +241,14 @@ class SearchOut(BaseModel):
     groups: list[ClipGroup]
 
 
+class OtherSearchOut(BaseModel):
+    """Hits in the project's files that are not SocialSnippet's."""
+
+    items: list[Clip]
+    #: There are more than are listed.
+    more: bool
+
+
 # ── Transcript and clip edit ───────────────────────────────────────────────
 
 
