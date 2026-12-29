@@ -17,11 +17,13 @@ const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
+const net = require("node:net");
 
 const ndc = require("node-datachannel");
 const { loadOrCreateIdentity, safetyCode, deviceIdFor, verifySignal } = require("../src/main/peer-identity");
 const { PeerDirectory } = require("../src/main/peer-directory");
 const { PeerTransfers, safeRelSegments, resolveInside, toNdcIceServers, routeFromPair, collectFiles } = require("../src/main/peer-transfer");
+const fast = require("../src/main/peer-fast");
 const { getHasherFactory } = require("../src/main/hashers");
 const { ShareHost } = require("../src/main/peer-shares");
 
@@ -345,6 +347,144 @@ async function sha(file) {
     assert.ok(fs.existsSync(path.join(d4, "huge.bin.ffpart")), "part kept for resume");
   });
 
+  console.log("same-network fast path");
+  const big = path.join(src, "A001", "CLIP", "big.mov");
+  // Over loopback, so the result doesn't depend on this machine's network.
+  const loopback = {
+    listen: (o) => fast.listen({ ...o, hosts: [] }),
+    connect: (offer) => fast.connect(offer, { attempts: [{ host: "127.0.0.1" }] }),
+  };
+  const sendOnce = async (dir, { onProgress } = {}) => {
+    const d = path.join(tmp, dir);
+    await fsp.mkdir(d);
+    const incoming = waitFor(B.transfers, "incoming", () => true);
+    const sent = await A.transfers.send(B.identity.deviceId, [big]);
+    const inc = await incoming;
+    const doneA = waitFor(A.transfers, "transfer", (v) => v.sid === sent.sid && final(v), 60_000);
+    const doneB = waitFor(B.transfers, "transfer", (v) => v.sid === sent.sid && final(v), 60_000);
+    if (onProgress) onProgress(sent.sid);
+    await B.transfers.respond(inc.sid, { accept: true, destDir: d });
+    const [a, b] = await Promise.all([doneA, doneB]);
+    return { a, b, target: path.join(d, "big.mov") };
+  };
+  const withFastPath = async (a, b, fn) => {
+    const before = [A.transfers.fastPath, B.transfers.fastPath];
+    A.transfers.fastPath = a;
+    B.transfers.fastPath = b;
+    try {
+      await fn();
+    } finally {
+      [A.transfers.fastPath, B.transfers.fastPath] = before;
+    }
+  };
+  await check("file bytes go over TCP and verify", () => withFastPath(loopback, loopback, async () => {
+    const { a, b, target } = await sendOnce("fast1");
+    assert.strictEqual(a.state, "done", a.error);
+    assert.strictEqual(b.state, "done", b.error);
+    assert.ok(a.fast && b.fast);
+    assert.strictEqual(await sha(target), await sha(big));
+  }));
+  await check("no address connects -> falls back to the data channel", () => withFastPath(
+    { ...loopback, connect: (offer) => fast.connect(offer, { attempts: [] }) },
+    loopback,
+    async () => {
+      const { a, b, target } = await sendOnce("fast2");
+      assert.strictEqual(a.state, "done", a.error);
+      assert.strictEqual(b.state, "done", b.error);
+      assert.ok(!a.fast && !b.fast);
+      assert.strictEqual(await sha(target), await sha(big));
+      for (const x of B.transfers.sessions.values()) assert.ok(!x.fastListener, "nothing left listening");
+    },
+  ));
+  await check("an older app on either end still works", async () => {
+    for (const [dir, a, b] of [["old1", null, loopback], ["old2", loopback, null]]) {
+      await withFastPath(a, b, async () => {
+        const r = await sendOnce(dir);
+        assert.strictEqual(r.b.state, "done", r.b.error);
+        assert.ok(!r.b.fast);
+      });
+    }
+  });
+  // Break the connection after the first megabyte has been written.
+  const afterFirstMegabyte = async (breakIt, run) => {
+    const write = B.transfers.onReceiverData;
+    let broken = false;
+    B.transfers.onReceiverData = async function (session, buf) {
+      await write.call(this, session, buf);
+      if (!broken && session.current && session.current.pos >= 1024 * 1024) {
+        broken = true;
+        breakIt(session);
+      }
+    };
+    try {
+      await run();
+    } finally {
+      B.transfers.onReceiverData = write;
+    }
+    assert.ok(broken);
+  };
+  const finishedOverChannel = async ({ a, b, target }) => {
+    assert.strictEqual(a.state, "done", a.error);
+    assert.strictEqual(b.state, "done", b.error);
+    assert.ok(!a.fast && !b.fast);
+    assert.strictEqual(await sha(target), await sha(big));
+    assert.ok(!fs.existsSync(`${target}.ffpart`));
+  };
+  await check("a dropped TCP connection carries on over the data channel", () => withFastPath(loopback, loopback, () =>
+    afterFirstMegabyte((session) => session.fast.socket.destroy(), async () => finishedOverChannel(await sendOnce("fast3")))));
+  await check("a stalled TCP connection (pulled cable) does too", () => withFastPath(loopback, loopback, async () => {
+    B.transfers.fastStallMs = 500;
+    try {
+      // Nothing more arrives, and the socket never closes by itself.
+      await afterFirstMegabyte((session) => session.fast.socket.removeAllListeners("data"), async () => finishedOverChannel(await sendOnce("fast4")));
+    } finally {
+      B.transfers.fastStallMs = 15_000;
+    }
+  }));
+  await check("the listener rejects a wrong key and garbage, then takes the right one", async () => {
+    let links = 0;
+    const l = await fast.listen({ onLink: (link) => { links++; link.close(); }, hosts: [] });
+    const attempts = [{ host: "127.0.0.1" }];
+    const wrong = { ...l.offer, key: crypto.randomBytes(32).toString("base64") };
+    assert.strictEqual(await fast.connect(wrong, { attempts }), null);
+    await new Promise((resolve) => {
+      const c = net.connect(l.offer.port, "127.0.0.1", () => c.write(crypto.randomBytes(4096)));
+      c.on("data", () => {});
+      c.on("error", () => {});
+      c.on("close", resolve);
+    });
+    assert.strictEqual(links, 0);
+    const good = await fast.connect(l.offer, { attempts });
+    assert.ok(good);
+    good.close();
+    assert.strictEqual(links, 1);
+    assert.strictEqual(await fast.connect(l.offer, { attempts }), null); // one sender only
+    l.close();
+  });
+  await check("the fastest shared wire is tried first", async () => {
+    const speeds = fast.parseLinkSpeeds(
+      "en0: flags=8863<UP> mtu 1500\n\tmedia: autoselect\nen7: flags=8863<UP> mtu 9000\n\tmedia: autoselect (10Gbase-T <full-duplex>)\nen8: flags=1<UP>\n\tmedia: autoselect (1000baseT <full-duplex>)\n",
+    );
+    assert.deepStrictEqual(speeds, { en7: 10000, en8: 1000 });
+    const locals = [
+      { address: "192.168.1.5", netmask: "255.255.255.0", speed: 10000 },
+      { address: "192.168.1.6", netmask: "255.255.255.0", speed: 0 },
+      { address: "169.254.3.1", netmask: "255.255.0.0", speed: 1000 },
+    ];
+    const hosts = [
+      { address: "10.9.9.9", speed: 10000 },
+      { address: "169.254.7.7", speed: 1000 },
+      { address: "192.168.1.20", speed: 10000 },
+      { address: "127.0.0.1" },
+      { address: "nonsense" },
+    ];
+    assert.deepStrictEqual(fast.planAttempts(hosts, locals, { allowRouted: false }), [
+      { host: "192.168.1.20", localAddress: "192.168.1.5", speed: 10000 },
+      { host: "169.254.7.7", localAddress: "169.254.3.1", speed: 1000 },
+    ]);
+    assert.strictEqual(fast.planAttempts(hosts, locals, { allowRouted: true })[2].host, "10.9.9.9");
+  });
+
   console.log("shared folders");
   const shareRoot = path.join(tmp, "RAID", "Projects");
   await fsp.mkdir(path.join(shareRoot, "Job 42", "Footage"), { recursive: true });
@@ -425,6 +565,36 @@ async function sha(file) {
     await assert.rejects(A.transfers.request(sid3, "list", { share: id, rel: "" }), /no longer shared/);
     A.transfers.closeBrowse(sid3);
   });
+
+  await check("revoking cuts off a copy running over TCP", () => withFastPath(loopback, loopback, async () => {
+    const share = await B.shareHost.addShare(tmp, "Scratch");
+    const session = await A.transfers.browse(B.identity.deviceId);
+    const out = path.join(tmp, "revoked-pull");
+    await fsp.mkdir(out);
+    const done = waitFor(A.transfers, "transfer", (v) => v.role === "receive" && v.pulled && v.destDir === out && final(v), 60_000);
+    let overTcp = false;
+    const write = A.transfers.onReceiverData;
+    A.transfers.onReceiverData = async function (r, buf) {
+      await write.call(this, r, buf);
+      if (!overTcp && r.fast) {
+        overTcp = true;
+        await B.shareHost.revokeUser({ userId: "u-alice", userName: "Alice" });
+        B.transfers.closeServeSessions((peer) => peer.user_id === "u-alice");
+      }
+    };
+    try {
+      await A.transfers.pull(session, share.id, ["huge.bin"], out);
+      const v = await done;
+      assert.ok(overTcp);
+      assert.notStrictEqual(v.state, "done");
+      assert.ok(!fs.existsSync(path.join(out, "huge.bin")));
+      assert.ok(B.shareHost.snapshot().log.some((l) => l.action === "pull" && l.path === "huge.bin"));
+    } finally {
+      A.transfers.onReceiverData = write;
+      await B.shareHost.restoreUser("u-alice");
+      await B.shareHost.removeShare(share.id);
+    }
+  }));
 
   console.log("guards");
   await check("unsafe relative paths are refused", async () => {

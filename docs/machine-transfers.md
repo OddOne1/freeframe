@@ -20,6 +20,13 @@ FreeFrame Desktop can send files straight from one Mac to another. Everyone sign
    - Nothing is overwritten. A clashing name gets ` (1)`.
    - A dropped transfer keeps its `.ffpart`, and sending again resumes from it.
 
+4. **Same network: the fast path.** File bytes move to a plain TCP connection (`peer-fast.js`), because the data channel's SCTP stack tops out around 100 MB/s.
+   - The receiver makes a random key and sends it over the data channel, so only the Mac that passed the signed handshake can use the connection. Every frame is AES-256-GCM.
+   - The listener exists only while an accepted transfer waits for its connection, on a random port, and takes one sender.
+   - With several network ports (say Wi-Fi and 10GbE) the faster one that both Macs share is tried first.
+   - If no connection can be made (firewall, different networks, an older app on either end), the bytes go over the data channel as before. The FreeFrame server is not involved and needs no update.
+   - If the connection drops, or goes silent for 15 s, the transfer carries on over the data channel from what is already on disk.
+
 ### Safety codes
 
 A malicious server can't read or alter a transfer between two machines that trust each other's keys. What it *could* do is introduce its own device under a colleague's name. To rule that out, two people compare a 20-digit code once (**Machines › Verify**, or in the incoming prompt). After that the device is pinned. The code is 20 digits rather than 6 because both public keys are known in advance, so a short code could be brute-forced offline.
@@ -65,9 +72,10 @@ Leave the URLs empty for LAN-only transfers. Set `PEER_TRANSFERS_ENABLED=false` 
 
 ## Limits and known gaps
 
-- **Throughput.** A loopback test in CI measured about 60 MB/s (≈500 Mbit/s) including hashing on both ends. That's fine for gigabit LANs and most internet links. It will not saturate 10GbE. If that matters in practice, the next step is a raw TCP+TLS fast path on the LAN, authenticated by the same device keys.
+- **Throughput.** On one Linux test machine running both ends, a 2 GB transfer including verification went at about 100 MB/s over the data channel and 500–600 MB/s over the fast path. It has not been measured between two Macs on 10GbE. Internet and relay transfers still use the data channel.
 - **Signature algorithm.** Device keys are Ed25519 because Node in Electron 31 has no post-quantum signatures. The keys only authenticate live handshakes, so a future quantum attacker can't use recorded traffic to forge one after the fact. Key exchange is libdatachannel's DTLS (ECDHE).
 - **Windows** isn't built, like the rest of the desktop app.
+- **macOS firewall.** If the receiving Mac blocks incoming connections for the app, transfers still work, at data-channel speed.
 - **macOS prompts.** The first same-network send triggers macOS's Local Network permission prompt (the app ships `NSLocalNetworkUsageDescription`). An unsigned dev build may also trigger the firewall's "accept incoming connections" prompt.
 
 ## Tests
