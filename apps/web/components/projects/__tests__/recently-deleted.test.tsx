@@ -44,7 +44,8 @@ const entry = (over: Partial<TrashEntry> = {}): TrashEntry => ({
   kind: 'asset',
   name: 'Opening shot.mov',
   deleted_at: '2026-10-20T09:00:00Z',
-  expires_at: '2026-11-19T09:00:00Z',
+  // Relative to the run: a fixed date stops having "days left" once it passes.
+  expires_at: new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString(),
   deleted_by: { id: 'u-1', name: 'Mathias' },
   original_folder_id: 'f-1',
   original_path: 'Day 1 / Selects',

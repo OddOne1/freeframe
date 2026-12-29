@@ -9,6 +9,9 @@ export default defineConfig({
     setupFiles: ['./test/setup.ts'],
     globals: true,
     css: false,
+    // Whole-page tests take several seconds when all files run in parallel,
+    // and CI runners are slower than a dev machine.
+    testTimeout: 20000,
   },
   resolve: {
     alias: {

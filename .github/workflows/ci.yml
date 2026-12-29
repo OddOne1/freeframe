@@ -258,6 +258,34 @@ jobs:
             exit 1
           fi
 
+  # ─── Web tests ────────────────────────────────────────────────────────────────
+  web-test:
+    name: Web Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/web
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run tests
+        run: pnpm test
+
   # ─── Mac app ──────────────────────────────────────────────────────────────────
   desktop-test:
     # The Mac app's own suite (apps/desktop `pnpm test`): unit tests plus the
