@@ -145,7 +145,11 @@ function waitFor(emitter, event, pred, ms = 30_000) {
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => {
       emitter.off(event, h);
-      reject(new Error(`timeout waiting for ${event}`));
+      // Say where each side stood, so a hang on someone else's machine can
+      // be diagnosed from its output.
+      const state = [...(emitter.sessions ? emitter.sessions.values() : [])]
+        .map((s) => `${s.role}:${s.state} ${s.doneBytes}/${s.totalBytes} tcp=${Boolean(s.fast)} ${s.error || ""}`);
+      reject(new Error(`timeout waiting for ${event} [${state.join(" | ")}]`));
     }, ms);
     function h(v) {
       if (pred(v)) {
@@ -332,15 +336,17 @@ async function sha(file) {
     const sent = await A.transfers.send(B.identity.deviceId, [huge]);
     const inc = await incoming;
     const doneB = waitFor(B.transfers, "transfer", (v) => v.sid === sent.sid && final(v), 60_000);
-    // Cancel synchronously inside the first progress event past 1 MiB, so
-    // the transfer can't race to completion first on a fast loopback.
-    const onProgress = (v) => {
-      if (v.sid === sent.sid && v.doneBytes > 1024 * 1024 && v.state === "transferring") {
-        A.transfers.off("transfer", onProgress);
+    // Cancel once the receiver has written 1 MiB. What the sender has
+    // queued says nothing about that: a cancel can overtake bytes still in
+    // the TCP socket.
+    const write = B.transfers.onReceiverData;
+    B.transfers.onReceiverData = async function (session, buf) {
+      await write.call(this, session, buf);
+      if (session.sid === sent.sid && session.current && session.current.pos >= 1024 * 1024) {
+        B.transfers.onReceiverData = write;
         A.transfers.cancel(sent.sid);
       }
     };
-    A.transfers.on("transfer", onProgress);
     await B.transfers.respond(inc.sid, { accept: true, destDir: d4 });
     const b = await doneB;
     assert.strictEqual(b.state, "cancelled", `${b.state}: ${b.error}`);
@@ -383,6 +389,20 @@ async function sha(file) {
     assert.strictEqual(b.state, "done", b.error);
     assert.ok(a.fast && b.fast);
     assert.strictEqual(await sha(target), await sha(big));
+  }));
+  await check("the sender hanging up before its `done` arrives changes nothing", () => withFastPath(loopback, loopback, async () => {
+    const control = B.transfers.onReceiverControl;
+    B.transfers.onReceiverControl = async function (session, msg, len) {
+      if (msg.type === "done") await new Promise((r) => setTimeout(r, 300));
+      return control.call(this, session, msg, len);
+    };
+    try {
+      const { a, b } = await sendOnce("late-done");
+      assert.strictEqual(b.state, "done", b.error);
+      assert.ok(a.fast && b.fast && !B.transfers.sessions.get(b.sid).awaitRestart);
+    } finally {
+      B.transfers.onReceiverControl = control;
+    }
   }));
   await check("no address connects -> falls back to the data channel", () => withFastPath(
     { ...loopback, connect: (offer) => fast.connect(offer, { attempts: [] }) },
