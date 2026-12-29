@@ -11,7 +11,8 @@ worked on; the library is where the good ones go, sorted into lists, and what cl
 - **Room for trimming.** A copy holds the clip and, if asked for, up to 30 seconds either side (the dialog offers
   2, 5 or 10). *Everything in the file can be watched, heard and read by a client*, not only the part between the
   in and out points.
-- **One library per project**, opened from the project next to SocialSnippet. Clips, lists and client links belong to
+- **One library per project**, the Library tab of SocialSnippet, next to Clips and Files. Every member sees it, and
+  it stays reachable where SocialSnippet is switched off if something was saved. Clips, lists and client links belong to
   that project; nothing is shared between projects.
 - **Lists** are a person, an event, a topic or a collection. A clip can be in several.
 - **Search** covers title, speaker, topics, lists and what is said. Real matches come first. Below them, under "These

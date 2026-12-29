@@ -17,7 +17,7 @@ import { useParams, usePathname, useSearchParams } from "next/navigation";
 import * as Popover from "@radix-ui/react-popover";
 import * as Tabs from "@radix-ui/react-tabs";
 import { flushSync } from "react-dom";
-import { ChevronDown, Files, Keyboard, Scissors, SearchX, Settings2, X } from "lucide-react";
+import { ChevronDown, Files, Keyboard, Library, Scissors, SearchX, Settings2, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import {
@@ -46,6 +46,8 @@ import {
   shortcutFor,
   targetKind,
 } from "@/lib/snippet-card";
+import { LibraryView } from "@/components/library/library-view";
+import { useHasSavedClips } from "@/components/library/use-has-saved-clips";
 import { ClipCard, type ClipCardController } from "@/components/snippets/clip-card";
 import { ClipGrid } from "@/components/snippets/clip-grid";
 import { animateClipLayout } from "@/components/snippets/clip-grid-motion";
@@ -76,6 +78,8 @@ import type {
   SnippetStatus,
   SnippetSuggest,
 } from "@/types";
+
+type SnippetTab = "clips" | "files" | "library";
 
 const PAGE_SIZE = 24;
 
@@ -281,10 +285,22 @@ export default function SnippetsPage() {
   // Next (14.1+) feeds back into useSearchParams, rather than a router
   // navigation that would reset the page title to the layout's.
   const searchParams = useSearchParams();
-  const tab: "clips" | "files" = searchParams.get("tab") === "files" ? "files" : "clips";
-  const setTab = (next: "clips" | "files") => {
+  // Library (the saved clips) is for every member. Where SocialSnippet is off
+  // it stays reachable if something was saved; a satellite server has none.
+  const off = !!settings && !enabled && settings.available !== false;
+  const { hasSaved, loading: savedLoading } = useHasSavedClips(projectId, off);
+  const libraryShown = enabled || (off && hasSaved);
+  const asked = searchParams.get("tab");
+  const tab: SnippetTab =
+    asked === "files" && canEdit && enabled
+      ? "files"
+      : libraryShown && (asked === "library" || (off && asked !== "clips"))
+        ? "library"
+        : "clips";
+  const setTab = (next: SnippetTab) => {
     const qs = new URLSearchParams(searchParams.toString());
-    if (next === "files") qs.set("tab", "files");
+    // Where it is off the page opens on the library, so "clips" has to be said.
+    if (next !== "clips" || off) qs.set("tab", next);
     else qs.delete("tab");
     const s = qs.toString();
     // `null`, not history.state: Next's own marker there makes it skip the update.
@@ -510,7 +526,7 @@ export default function SnippetsPage() {
   );
 
   // Not a member / no such project, or the feature is off.
-  if (settingsLoading) return shell(<ResultsSkeleton />);
+  if (settingsLoading || savedLoading) return shell(<ResultsSkeleton />);
   if (errorStatus(settingsError) === 404) {
     return shell(
       <EmptyState
@@ -530,16 +546,15 @@ export default function SnippetsPage() {
       />,
     );
   }
-  if (!enabled) {
-    return shell(
-      <EmptyState
-        icon={Scissors}
-        title="SocialSnippet is off for this project"
-        description={canManage ? "Turn it on to search transcripts for clips." : "Ask the project owner to turn it on."}
-        action={canManage ? { label: "Set up SocialSnippet", onClick: () => setSettingsOpen(true) } : undefined}
-      />,
-    );
-  }
+  const offState = (
+    <EmptyState
+      icon={Scissors}
+      title="SocialSnippet is off for this project"
+      description={canManage ? "Turn it on to search transcripts for clips." : "Ask the project owner to turn it on."}
+      action={canManage ? { label: "Set up SocialSnippet", onClick: () => setSettingsOpen(true) } : undefined}
+    />
+  );
+  if (!libraryShown) return shell(offState);
 
   const searchStatus = errorStatus(search.error);
 
@@ -772,14 +787,13 @@ export default function SnippetsPage() {
     </div>
   );
 
-  if (!canEdit) return shell(clipsView);
-
   return shell(
-    <Tabs.Root value={tab} onValueChange={(v) => setTab(v as "clips" | "files")}>
+    <Tabs.Root value={tab} onValueChange={(v) => setTab(v as SnippetTab)}>
       <Tabs.List aria-label="SocialSnippet views" className="-mb-px flex items-center gap-1 border-b border-border">
         {[
           { value: "clips", label: "Clips", icon: Scissors },
-          { value: "files", label: "Files", icon: Files },
+          ...(canEdit && enabled ? [{ value: "files", label: "Files", icon: Files }] : []),
+          { value: "library", label: "Library", icon: Library },
         ].map(({ value, label, icon: Icon }) => (
           <Tabs.Trigger
             key={value}
@@ -797,7 +811,7 @@ export default function SnippetsPage() {
         ))}
       </Tabs.List>
       <Tabs.Content value="clips" className="space-y-5 pt-5 focus:outline-none">
-        {clipsView}
+        {enabled ? clipsView : offState}
       </Tabs.Content>
       {/* Unmounted when not shown, so its 5 s polling stops with it. */}
       <Tabs.Content value="files" className="pt-5 focus:outline-none">
@@ -806,6 +820,9 @@ export default function SnippetsPage() {
           canManage={canManage}
           onHiddenChange={() => void refreshClips()}
         />
+      </Tabs.Content>
+      <Tabs.Content value="library" className="pt-5 focus:outline-none">
+        <LibraryView projectId={projectId} canEdit={canEdit} />
       </Tabs.Content>
     </Tabs.Root>,
   );
