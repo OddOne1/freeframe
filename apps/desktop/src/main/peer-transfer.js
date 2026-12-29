@@ -27,6 +27,12 @@
  *                            <-    result {i, ok}
  *   done                     ->
  *
+ * On the same network the `file`, binary and `end` messages move to a plain
+ * TCP connection (peer-fast.js), which is several times faster. The sender
+ * says it can (`manifest.fast`), the receiver offers an address and a key
+ * (`accept.fast`), and everything else stays on the data channel. If the TCP
+ * connection can't be made, the bytes go over the data channel as before.
+ *
  * The receiver must accept every transfer and chooses where it lands.
  * Nothing is overwritten: a name that exists gets " (1)" etc. A partial
  * file survives a dropped connection, and sending the same files again
@@ -42,8 +48,12 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
+const fast = require("./peer-fast");
 
 const CHUNK = 64 * 1024;
+const FAST_CHUNK = 1024 * 1024;
+/** Stop reading the TCP socket while this much is waiting for the disk. */
+const FAST_BACKLOG = 32 * 1024 * 1024;
 const BUFFER_HIGH = 8 * 1024 * 1024;
 const BUFFER_LOW = 2 * 1024 * 1024;
 /** Max bytes sent but not yet confirmed written by the receiver. Bounds the
@@ -194,9 +204,11 @@ class PeerTransfers extends EventEmitter {
    * @param {() => Promise<() => {update(b: Buffer): void, digest(): string}>} o.hasherFactory
    * @param {() => boolean} [o.allowRelay]
    * @param {number} [o.connectTimeoutMs]
+   * @param {object|null} [o.fastPath]        peer-fast.js, or null to turn it off
    */
-  constructor({ directory, ndc, hasherFactory, allowRelay = () => false, connectTimeoutMs = 30_000, shareHost = null }) {
+  constructor({ directory, ndc, hasherFactory, allowRelay = () => false, connectTimeoutMs = 30_000, shareHost = null, fastPath = fast }) {
     super();
+    this.fastPath = fastPath;
     this.shareHost = shareHost;
     /** pullToken -> { deviceId, destDir, expires } for pulls this machine asked for. */
     this.expectedPulls = new Map();
@@ -335,7 +347,21 @@ class PeerTransfers extends EventEmitter {
     s.offsets = offsets;
     s.resumedBytes = offsets.reduce((a, b) => a + b, 0);
     s.state = "transferring";
-    this.ctl(s, { type: "accept", offsets });
+    let offer;
+    if (s.senderFast && this.fastPath && s.route !== "relay") {
+      try {
+        s.fastListener = await this.fastPath.listen({ onLink: (link) => this.useFastLink(s, link) });
+        offer = s.fastListener.offer;
+      } catch (e) {
+        this.emit("warning", e);
+      }
+      // Cancelled while the listener was opening.
+      if (isFinal(s)) {
+        this.closeFast(s);
+        return publicView(s);
+      }
+    }
+    this.ctl(s, { type: "accept", offsets, fast: offer });
     this.update(s, true);
     return publicView(s);
   }
@@ -483,6 +509,7 @@ class PeerTransfers extends EventEmitter {
           files: s.files.map((f) => ({ rel: f.rel, size: f.size })),
           total: s.totalBytes,
           pullToken: s.pullToken,
+          fast: this.fastPath ? 1 : undefined,
         });
       } else if (s.role === "browse" || s.role === "serve") {
         s.state = "open";
@@ -518,6 +545,89 @@ class PeerTransfers extends EventEmitter {
         s.recvChain = s.recvChain.then(() => this.onReceiverData(s, buf)).catch((e) => this.failLocal(s, e));
       }
     });
+  }
+
+  // ── same-network fast path ──────────────────────────────────────────────
+
+  /** Receiver: the sender's TCP connection has authenticated. */
+  useFastLink(s, link) {
+    if (isFinal(s)) return link.close();
+    s.fast = link;
+    s.route = "lan";
+    let backlog = 0;
+    const feed = () => {
+      let frame;
+      while (!isFinal(s) && (frame = link.next())) {
+        const { type, payload } = frame;
+        if (type === fast.DATA) {
+          backlog += payload.length;
+          if (backlog > FAST_BACKLOG) link.socket.pause();
+          s.recvChain = s.recvChain
+            .then(() => this.onReceiverData(s, payload))
+            .then(() => {
+              backlog -= payload.length;
+              if (backlog <= FAST_BACKLOG) link.socket.resume();
+            })
+            .catch((e) => this.failLocal(s, e));
+        } else {
+          const msg = JSON.parse(payload.toString());
+          if (msg.type !== "file" && msg.type !== "end") throw new Error("unexpected message");
+          s.recvChain = s.recvChain.then(() => this.onReceiverControl(s, msg, payload.length)).catch((e) => this.failLocal(s, e));
+        }
+      }
+    };
+    const pump = () => {
+      try {
+        feed();
+      } catch {
+        this.protocolError(s, "bad data on the local connection");
+      }
+    };
+    link.socket.on("data", (b) => {
+      link.reader.push(b);
+      pump();
+    });
+    // The sender closes only after every file's result, by which time the
+    // session is final; anything earlier is a dropped transfer.
+    link.socket.on("close", () => {
+      s.recvChain = s.recvChain.then(() => {
+        setTimeout(() => {
+          if (!isFinal(s)) this.finish(s, "failed", "The connection dropped. Send again to resume.");
+        }, 2000);
+      });
+    });
+    this.update(s, true);
+    pump();
+  }
+
+  closeFast(s) {
+    if (s.fastListener) s.fastListener.close();
+    s.fastListener = null;
+    if (s.fast) s.fast.close();
+  }
+
+  /** Sender: one `file`/`end` message, in order with the bytes around it. */
+  async sendStreamControl(s, msg) {
+    if (s.fast) await s.fast.send(fast.CONTROL, Buffer.from(JSON.stringify(msg)));
+    else this.ctl(s, msg);
+  }
+
+  async openFastPath(s, offer) {
+    if (!offer || !this.fastPath || s.route === "relay") return;
+    const link = await this.fastPath.connect(offer, { allowRouted: s.route === "lan" });
+    if (!link) return;
+    if (isFinal(s)) return link.close();
+    s.fast = link;
+    s.route = "lan";
+    link.socket.on("data", () => {});
+    link.socket.on("close", () => {
+      link.wake();
+      // Results may still be on their way over the data channel.
+      setTimeout(() => {
+        if (!isFinal(s) && s.files.some((f) => !f.result)) this.finish(s, "failed", "The connection dropped. Send again to resume.");
+      }, 2000);
+    });
+    this.update(s, true);
   }
 
   ctl(s, msg) {
@@ -589,7 +699,9 @@ class PeerTransfers extends EventEmitter {
         s.sentWire = 0;
         s.ackedWire = 0;
         this.update(s, true);
-        this.pump(s).catch((e) => this.failLocal(s, e));
+        this.openFastPath(s, msg.fast)
+          .then(() => this.pump(s))
+          .catch((e) => this.failLocal(s, e));
         break;
       case "decline":
         this.finish(s, "declined", `${s.peer.user_name} declined.`);
@@ -624,7 +736,7 @@ class PeerTransfers extends EventEmitter {
   }
 
   async waitDrain(s) {
-    while (!isFinal(s) && s.dc.bufferedAmount() > BUFFER_HIGH) {
+    while (!isFinal(s) && !s.fast && s.dc.bufferedAmount() > BUFFER_HIGH) {
       await new Promise((r) => {
         s.drainWaiter = r;
         // Belt and braces: never hang if a low-water callback is missed.
@@ -644,7 +756,7 @@ class PeerTransfers extends EventEmitter {
     for (let i = 0; i < s.files.length; i++) {
       if (isFinal(s)) return;
       const f = s.files[i];
-      this.ctl(s, { type: "file", i, offset: f.offset });
+      await this.sendStreamControl(s, { type: "file", i, offset: f.offset });
       const h = createHasher();
       let pos = 0;
       // Whole file is read and hashed even on resume: the receiver re-hashes
@@ -661,11 +773,13 @@ class PeerTransfers extends EventEmitter {
           const start = Math.max(0, f.offset - pos);
           pos += chunk.length;
           if (start >= chunk.length) continue;
-          for (let o = start; o < chunk.length; o += CHUNK) {
+          const size = s.fast ? FAST_CHUNK : CHUNK;
+          for (let o = start; o < chunk.length; o += size) {
             await this.waitDrain(s);
             if (isFinal(s)) return;
-            const piece = chunk.subarray(o, Math.min(o + CHUNK, chunk.length));
-            s.dc.sendMessageBinary(Buffer.from(piece));
+            const piece = chunk.subarray(o, Math.min(o + size, chunk.length));
+            if (s.fast) await s.fast.send(fast.DATA, piece);
+            else s.dc.sendMessageBinary(Buffer.from(piece));
             s.sentWire += piece.length;
             s.doneBytes = s.resumedBytes + s.sentWire;
             this.update(s);
@@ -677,7 +791,7 @@ class PeerTransfers extends EventEmitter {
       // If the file grew or shrank since the manifest, `pos` says so and the
       // receiver fails this file's size check rather than trust a moving
       // target.
-      this.ctl(s, { type: "end", i, size: pos, hash: h.digest(), algo: "xxhash64" });
+      await this.sendStreamControl(s, { type: "end", i, size: pos, hash: h.digest(), algo: "xxhash64" });
     }
   }
 
@@ -701,6 +815,7 @@ class PeerTransfers extends EventEmitter {
           files.push({ rel: f.rel, size: f.size });
         }
         s.files = files;
+        s.senderFast = msg.fast === 1;
         s.totalBytes = files.reduce((a, f) => a + f.size, 0);
         s.state = "waiting-accept";
         s.acceptTimer = setTimeout(() => {
@@ -820,6 +935,7 @@ class PeerTransfers extends EventEmitter {
     }
     if (s.drainWaiter) s.drainWaiter();
     if (s.ackWaiter) s.ackWaiter();
+    this.closeFast(s);
     if (s.current) {
       // Keep the .ffpart: it is what a resend resumes from.
       s.current.fh.close().catch(() => {});
@@ -856,6 +972,7 @@ function publicView(s) {
     role: s.role,
     state: s.state,
     route: s.route,
+    fast: Boolean(s.fast),
     error: s.error || null,
     peer: s.peer
       ? {
