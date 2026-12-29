@@ -635,6 +635,9 @@ class PeerTransfers extends EventEmitter {
    * channel from what is on disk. */
   fastLost(s, link) {
     if (s.fast !== link) return;
+    // The sender hangs up as soon as it has every result, and that can get
+    // here before its `done` does. Nothing was lost.
+    if (s.files.every((f) => f.result)) return;
     clearInterval(s.stallTimer);
     s.fast = null;
     link.close();
@@ -947,6 +950,8 @@ class PeerTransfers extends EventEmitter {
         if (offset !== s.offsets[msg.i]) return this.protocolError(s, "resume offset mismatch");
         const fh = await fsp.open(f.part, offset > 0 ? "r+" : "w", 0o644);
         if (offset > 0) await fh.truncate(offset);
+        // Cancelled while the file was opening: nobody else would close it.
+        if (isFinal(s)) return fh.close();
         s.current = { index: msg.i, fh, pos: offset };
         return;
       }
