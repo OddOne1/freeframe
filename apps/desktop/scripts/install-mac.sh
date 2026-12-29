@@ -86,6 +86,9 @@ echo "→ Installing to $DEST"
 rm -rf "$DEST"
 ditto "$APP_SRC" "$DEST"
 xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
+# Remove the copy just built, or Spotlight lists the app twice. set -e means this
+# is only reached once the install above has succeeded.
+rm -rf "$APP_SRC"
 # Tell Launch Services about it so Spotlight and Launchpad find it now.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST" >/dev/null 2>&1 || true
 

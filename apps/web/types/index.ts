@@ -1602,12 +1602,20 @@ export interface SnippetClip {
   stream_url: string | null
   /** Null for audio-only files. */
   thumbnail_url: string | null
+  /** "meaning": found by search by meaning, without the searched words. */
+  match?: 'keyword' | 'meaning'
 }
 
 export interface SnippetClipGroup {
   key: string
   label: string
   items: SnippetClip[]
+}
+
+/** GET /snippet/search/other: hits in files that are not SocialSnippet's. */
+export interface SnippetOtherResponse {
+  items: SnippetClip[]
+  more: boolean
 }
 
 export interface SnippetSearchResponse {
