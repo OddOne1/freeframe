@@ -362,7 +362,7 @@ def test_what_a_client_gets_says_nothing_about_the_project(db, world, api, lib):
     page = lib.client.clips()
     [item] = page["items"]
     assert set(item) == {"id", "title", "speaker", "topics", "transcript", "length_ms", "in_ms",
-                         "out_ms", "lists", "match", "stream_url", "thumbnail_url"}
+                         "out_ms", "lists", "match", "stream_url", "thumbnail_url", "rating", "votes", "my_stars"}
     text = json.dumps(page)
     for secret in (world.A.id, world.A.name, world.alpha.id, world.alpha_mf.id, "Alpha.mov",
                    world.SC.id, world.editor.email, "raw/", "processed/"):
@@ -832,3 +832,53 @@ def test_deleting_the_copy_removes_the_tick(db, world, api, ticks):
     db.expire_all()
     assert db.get(Snippet, world.SC.id).status.value == "suggested"
     assert str(world.SC.id) in _clip_ids(api, world)
+
+
+# ── Stars ───────────────────────────────────────────────────────────────────
+
+
+def _rate(api, user, clip, stars):
+    return api.as_(user).put(f"/library/clips/{clip}/rating", json={"stars": stars})
+
+
+def _client_rate(client, clip, name, stars):
+    return client.http.post(f"{client.base}/clips/{clip}/rating", headers=client.headers,
+                            json={"name": name, "stars": stars})
+
+
+def test_every_member_votes_once_and_can_take_it_back(db, world, api, lib):
+    assert _rate(api, world.viewer, lib.clip, 5).status_code == 200
+    r = _rate(api, world.viewer, lib.clip, 2)
+    assert r.json() == {"rating": 2.0, "votes": 1, "my_stars": 2}
+    assert _rate(api, world.editor, lib.clip, 5).json()["rating"] == 3.5
+    assert _rate(api, world.viewer, lib.clip, 0).json() == {"rating": 5.0, "votes": 1, "my_stars": None}
+    assert _rate(api, world.outsider, lib.clip, 5).status_code == 404
+
+
+def test_a_client_votes_under_a_name_and_only_on_the_links_clips(db, world, api, lib):
+    lib.client.unlock()
+    assert _client_rate(lib.client, lib.clip, "Pat  Producer", 4).status_code == 200
+    assert _client_rate(lib.client, lib.clip, "pat producer", 3).json()["votes"] == 1
+    assert _client_rate(lib.client, lib.clip, "   ", 3).status_code == 422
+    r = lib.client.http.get(f"{lib.client.base}/clips",
+                            headers={**lib.client.headers, "X-Library-Voter": "Pat%20Producer"})
+    assert r.json()["items"][0]["my_stars"] == 3
+    other = _save(api, world.editor, world.SC.id)
+    _ready(db, other)
+    assert _client_rate(lib.client, other, "Pat", 5).status_code == 404
+
+
+def test_the_better_rated_comes_first_among_what_fits(db, world, api, lib):
+    newer = _save(api, world.editor, world.SC.id)
+    _ready(db, newer)
+
+    def order(**params):
+        r = api.as_(world.editor).get("/library/clips", params={**_in(), **params})
+        return [c["id"] for c in r.json()["items"]]
+
+    assert order() == [newer, lib.clip]
+    _rate(api, world.editor, lib.clip, 5)
+    assert order() == [lib.clip, newer]
+    assert order(sort="newest") == [newer, lib.clip]
+    _rate(api, world.editor, lib.clip, 1)
+    assert order() == [newer, lib.clip]

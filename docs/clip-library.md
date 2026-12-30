@@ -18,6 +18,10 @@ worked on; the library is where the good ones go, sorted into lists, and what cl
   it stays reachable where SocialSnippet is switched off if something was saved. Clips, lists and client links belong to
   that project; nothing is shared between projects.
 - **Lists** are a person, an event, a topic or a collection. A clip can be in several.
+- **Stars.** Every project member, whatever their role, and everybody with a client link can give a clip 1 to 5
+  stars. A client types a name once; that name on that link is one vote. Among the clips that fit, "Best match"
+  puts the better rated first: real matches still come before close ones. An unrated clip ranks as average, so
+  one five does not beat twenty, and a poorly rated clip ranks below an unrated one.
 - **Search** covers title, speaker, topics, lists and what is said. Real matches come first. Below them, under "These
   come close", are misspellings, partial matches and related clips. If the server offers local AI ranking,
   close matches also go by meaning; without it search works the same, minus that.
@@ -53,8 +57,8 @@ they are still in the project (or by a superadmin).
 
 ### The rules
 
-**A client cannot change anything.** The client routes (`routers/library_client.py`) write three things: the
-activity log, the time of the last visit, and a row describing a cut to render. No client route touches a saved clip, a
+**A client cannot change anything of the team's.** The client routes (`routers/library_client.py`) write four
+things: the activity log, the time of the last visit, a row describing a cut to render, and the client's stars. No client route touches a saved clip, a
 list, or a SocialSnippet clip. A trim exists in the client's page and in the file they download.
 
 **One query decides what a client sees.** Every read starts from `link_clips()`: finished clips, in one of the
@@ -90,6 +94,8 @@ renders at a time per link.
 
 - **A client who may watch can keep a copy.** "Allow downloads" off removes the download and refuses it on the
   server, but the player needs the video, and the video can be saved from it.
+- **Stars are not proof of who voted.** Somebody with a link can vote again under another name (300 votes an hour
+  per link at most). Links are for people you invited.
 - **A password passed on.** The log shows what was done through a link, not who did it. Use one link per client.
 - **A leaked link can be blocked on purpose.** Someone with the address can use up the password attempts, and the
   client then waits up to 10 minutes. They still get in nowhere.

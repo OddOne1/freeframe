@@ -14,6 +14,7 @@ The rules, in full in docs/clip-library.md:
 import uuid
 from datetime import datetime, timezone
 from typing import Literal, Optional
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from sqlalchemy.orm import Session
@@ -24,7 +25,8 @@ from ..models.library import (
     LibraryClip, LibraryDownload, LibraryLink, LibraryLinkActivity, LibraryLinkList,
 )
 from ..schemas.library import (
-    ClientClip, ClientClipsOut, ClientInfo, CutIn, CutOut, ListRef, UnlockIn, UnlockOut,
+    ClientClip, ClientClipsOut, ClientInfo, ClientRateIn, CutIn, CutOut, ListRef, RatingOut,
+    UnlockIn, UnlockOut,
 )
 from ..services import library
 from ..services.auth_service import verify_password
@@ -111,6 +113,8 @@ def clips(
     sort: Sort = "relevance",
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=24, ge=1, le=60),
+    #: The name the client votes under, URL-encoded (headers are ASCII).
+    voter: Optional[str] = Header(default=None, alias="X-Library-Voter", max_length=800),
     link: LibraryLink = Depends(_open_link),
     db: Session = Depends(get_db),
 ):
@@ -119,6 +123,9 @@ def clips(
         only_lists=db.query(LibraryLinkList.list_id).filter(LibraryLinkList.link_id == link.id),
         q=q, list_id=list_id, speaker=speaker, topic=topic, sort=sort, page=page, page_size=page_size,
     )
+    name = unquote(voter or "").strip()
+    mine = library.my_stars(db, [c.id for c, _ in result.items],
+                            library.link_voter(link, name) if name else None)
     return ClientClipsOut(
         total=result.total, page=page, page_size=page_size, facets=result.facets,
         items=[
@@ -128,10 +135,26 @@ def clips(
                 lists=[ListRef(id=i, name=n, kind=k) for i, n, k in result.lists.get(c.id, [])],
                 match=match, stream_url=_url(link, "clip", c.id),
                 thumbnail_url=_url(link, "thumb", c.id) if c.thumb_key else None,
+                rating=library.average(result.ratings.get(c.id)),
+                votes=result.ratings.get(c.id, (0, 0))[1], my_stars=mine.get(c.id),
             )
             for c, match in result.items
         ],
     )
+
+
+@router.post("/clips/{clip_id}/rating", response_model=RatingOut,
+             dependencies=[Depends(library_rate_limit("vote"))])
+def rate_clip(clip_id: uuid.UUID, body: ClientRateIn, link: LibraryLink = Depends(_open_link),
+              db: Session = Depends(get_db)):
+    clip = _clip(db, link, clip_id)
+    name = " ".join(body.name.split())
+    if not name:
+        raise HTTPException(status_code=422, detail="Enter your name.")
+    library.rate(db, clip, library.link_voter(link, name), name, body.stars, link.id)
+    rating = library.ratings_of(db, [clip.id]).get(clip.id)
+    return RatingOut(rating=library.average(rating), votes=rating[1] if rating else 0,
+                     my_stars=body.stars or None)
 
 
 # ── Downloads ──────────────────────────────────────────────────────────────

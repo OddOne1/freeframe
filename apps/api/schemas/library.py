@@ -79,6 +79,21 @@ class CutOut(BaseModel):
     error: Optional[str] = None
 
 
+class RateIn(BaseModel):
+    #: 0 takes the vote back.
+    stars: int = Field(ge=0, le=5)
+
+
+class ClientRateIn(RateIn):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class RatingOut(BaseModel):
+    rating: Optional[float] = None
+    votes: int = 0
+    my_stars: Optional[int] = None
+
+
 class ClipOut(BaseModel):
     id: uuid.UUID
     project_id: uuid.UUID
@@ -97,6 +112,9 @@ class ClipOut(BaseModel):
     lists: list[ListRef]
     match: Optional[Literal["exact", "close"]]
     can_edit: bool
+    rating: Optional[float] = None
+    votes: int = 0
+    my_stars: Optional[int] = None
     stream_url: Optional[str]
     thumbnail_url: Optional[str]
     created_at: datetime
@@ -197,6 +215,9 @@ class ClientClip(BaseModel):
     match: Optional[Literal["exact", "close"]]
     stream_url: str
     thumbnail_url: Optional[str]
+    rating: Optional[float] = None
+    votes: int = 0
+    my_stars: Optional[int] = None
 
 
 class ClientClipsOut(BaseModel):

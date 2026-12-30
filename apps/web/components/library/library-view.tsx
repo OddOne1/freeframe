@@ -11,6 +11,7 @@ import {
   ClipBrowser, type ClipBrowserHandle,
 } from '@/components/library/clip-browser'
 import { ClipDialog, errorText } from '@/components/library/clip-dialog'
+import { ClipRating } from '@/components/library/clip-rating'
 import { LinksDialog } from '@/components/library/links-dialog'
 import { KINDS, ListPicker } from '@/components/library/save-to-library'
 import { Button } from '@/components/ui/button'
@@ -257,6 +258,11 @@ function TeamClipDialog({ clip, onClose, onChanged }: {
         From {clip.source_name}
         {!clip.source_available && '. The original has been deleted; this copy is kept.'}
       </p>
+      <ClipRating key={clip.id} clip={clip} vote={async (stars) => {
+        const next = await libraryApi.rate(clip.id, stars)
+        onChanged({ ...clip, ...next })
+        return next
+      }} />
       {clip.status === 'failed' && (
         <p role="alert" className="text-sm text-status-error">Saving this clip failed. {clip.error}</p>
       )}
