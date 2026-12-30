@@ -15,13 +15,13 @@ from typing import Optional
 
 import jwt
 from jwt import InvalidTokenError
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..config import settings
 from ..models.asset import Asset, AssetVersion, FileType, MediaFile
 from ..models.library import (
     LIBRARY_PREFIX, LibraryClip, LibraryDownload, LibraryLink, LibraryLinkList, LibraryList,
-    LibraryListClip,
+    LibraryListClip, LibraryRating,
 )
 from ..models.project import Project, ProjectMember, ProjectRole
 from ..models.snippet import (
@@ -134,6 +134,71 @@ def lists_of(db, clip_ids, only_lists=None) -> dict:
     return out
 
 
+# ── Stars ──────────────────────────────────────────────────────────────────
+
+#: An unrated clip ranks like this many imagined votes of three stars, so one
+#: five does not beat twenty, and a poorly rated clip drops below an unrated one.
+_PRIOR_VOTES, _PRIOR_STARS = 3, 3
+
+
+def ratings_of(db, clip_ids) -> dict:
+    """{clip_id: (sum of stars, number of votes)}."""
+    if not clip_ids:
+        return {}
+    return {
+        clip_id: (int(total), n) for clip_id, total, n in
+        db.query(LibraryRating.clip_id, func.sum(LibraryRating.stars), func.count())
+        .filter(LibraryRating.clip_id.in_(clip_ids))
+        .group_by(LibraryRating.clip_id)
+    }
+
+
+def average(rating) -> Optional[float]:
+    return round(rating[0] / rating[1], 1) if rating else None
+
+
+def _score(rating) -> float:
+    total, n = rating or (0, 0)
+    return (total + _PRIOR_VOTES * _PRIOR_STARS) / (n + _PRIOR_VOTES)
+
+
+def my_stars(db, clip_ids, voter_key: Optional[str]) -> dict:
+    if not voter_key or not clip_ids:
+        return {}
+    return dict(
+        db.query(LibraryRating.clip_id, LibraryRating.stars)
+        .filter(LibraryRating.clip_id.in_(clip_ids), LibraryRating.voter_key == voter_key)
+        .all()
+    )
+
+
+def user_voter(user) -> str:
+    return f"user:{user.id}"
+
+
+def link_voter(link: LibraryLink, name: str) -> str:
+    return f"link:{link.id}:{' '.join(name.split()).casefold()}"
+
+
+def rate(db, clip: LibraryClip, voter_key: str, voter_name: str, stars: int, link_id=None) -> None:
+    """Set this voter's stars; 0 takes the vote back. Commits."""
+    from sqlalchemy.exc import IntegrityError
+
+    mine = db.query(LibraryRating).filter(
+        LibraryRating.clip_id == clip.id, LibraryRating.voter_key == voter_key)
+    if stars == 0:
+        mine.delete(synchronize_session=False)
+    elif not mine.update({"stars": stars, "updated_at": datetime.now(timezone.utc)},
+                         synchronize_session=False):
+        db.add(LibraryRating(clip_id=clip.id, voter_key=voter_key, voter_name=voter_name,
+                             link_id=link_id, stars=stars))
+    try:
+        db.commit()
+    except IntegrityError:
+        # Two first votes at once: the other one is in.
+        db.rollback()
+
+
 # ── Browsing ───────────────────────────────────────────────────────────────
 
 
@@ -153,6 +218,8 @@ class Page:
     items: list
     lists: dict
     facets: dict
+    #: {clip_id: (sum of stars, votes)}
+    ratings: dict
 
 
 SORTS = ("relevance", "newest", "title", "shortest", "longest")
@@ -199,7 +266,11 @@ def browse(db, clips_query, *, only_lists, q="", list_id=None, speaker=None, top
         clips = [by_id[m.id] for m in matches]
         kinds = {m.id: m.kind for m in matches}
 
-    if sort == "title":
+    ratings = ratings_of(db, [c.id for c in clips])
+    if sort == "relevance":
+        # Among what fits, the better rated first; ties keep the search's order.
+        clips.sort(key=lambda c: _score(ratings.get(c.id)), reverse=True)
+    elif sort == "title":
         clips.sort(key=lambda c: c.title.casefold())
     elif sort in ("shortest", "longest"):
         clips.sort(key=lambda c: c.out_ms - c.in_ms, reverse=sort == "longest")
@@ -210,7 +281,7 @@ def browse(db, clips_query, *, only_lists, q="", list_id=None, speaker=None, top
 
     start = (page - 1) * page_size
     return Page(total=len(clips), items=[(c, kinds.get(c.id)) for c in clips[start:start + page_size]],
-                lists=lists, facets=facets)
+                lists=lists, facets=facets, ratings=ratings)
 
 
 # ── Saving ─────────────────────────────────────────────────────────────────

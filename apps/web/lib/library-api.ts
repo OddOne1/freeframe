@@ -44,6 +44,16 @@ export interface BaseClip {
   match: 'exact' | 'close' | null
   stream_url: string | null
   thumbnail_url: string | null
+  /** Average stars, null while nobody voted. */
+  rating: number | null
+  votes: number
+  my_stars: number | null
+}
+
+export interface Rating {
+  rating: number | null
+  votes: number
+  my_stars: number | null
 }
 
 export interface TeamClip extends BaseClip {
@@ -162,6 +172,7 @@ export const libraryApi = {
     id: string,
     body: Partial<{ title: string; topics: string[]; in_ms: number; out_ms: number; list_ids: string[] }>,
   ) => api.patch<TeamClip>(`/library/clips/${id}`, body),
+  rate: (id: string, stars: number) => api.put<Rating>(`/library/clips/${id}/rating`, { stars }),
   retryClip: (id: string) => api.post<TeamClip>(`/library/clips/${id}/retry`),
   deleteClip: (id: string) => api.delete<void>(`/library/clips/${id}`),
   cut: (id: string, body: CutRequest) => api.post<Cut>(`/library/clips/${id}/downloads`, body),
@@ -214,7 +225,13 @@ export function suggestPassword(): string {
 
 // ─── A client with a link ────────────────────────────────────────────────────
 
-async function clientRequest<T>(token: string, path: string, session: string | null, body?: unknown): Promise<T> {
+async function clientRequest<T>(
+  token: string,
+  path: string,
+  session: string | null,
+  body?: unknown,
+  voter?: string,
+): Promise<T> {
   let res: Response
   try {
     res = await fetch(`${API_URL}/library/shared/${encodeURIComponent(token)}${path}`, {
@@ -224,6 +241,7 @@ async function clientRequest<T>(token: string, path: string, session: string | n
       headers: {
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         ...(session ? { 'X-Library-Session': session } : {}),
+        ...(voter ? { 'X-Library-Voter': encodeURIComponent(voter) } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
@@ -242,8 +260,10 @@ export const clientApi = {
   unlock: (token: string, password: string) =>
     clientRequest<{ session: string }>(token, '/unlock', null, { password }),
   info: (token: string, session: string) => clientRequest<ClientInfo>(token, '/info', session),
-  clips: (token: string, session: string, p: ClipQuery) =>
-    clientRequest<ClipPage<BaseClip>>(token, `/clips${clipQuery(p)}`, session),
+  clips: (token: string, session: string, p: ClipQuery, voter?: string) =>
+    clientRequest<ClipPage<BaseClip>>(token, `/clips${clipQuery(p)}`, session, undefined, voter),
+  rate: (token: string, session: string, id: string, name: string, stars: number) =>
+    clientRequest<Rating>(token, `/clips/${id}/rating`, session, { name, stars }),
   cut: (token: string, session: string, id: string, body: CutRequest) =>
     clientRequest<Cut>(token, `/clips/${id}/downloads`, session, body),
   getCut: (token: string, session: string, id: string) =>

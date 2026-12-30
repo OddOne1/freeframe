@@ -7,7 +7,7 @@
  */
 import * as React from 'react'
 import useSWRInfinite from 'swr/infinite'
-import { Film, Loader2, Search, SearchX, TriangleAlert } from 'lucide-react'
+import { Film, Loader2, Search, SearchX, Star, TriangleAlert } from 'lucide-react'
 import { EmptyState } from '@/components/shared/empty-state'
 import { Button } from '@/components/ui/button'
 import type { BaseClip, ClipPage, ClipQuery, LibrarySort, TeamClip } from '@/lib/library-api'
@@ -227,6 +227,12 @@ function Tile({ clip, onOpen }: { clip: BaseClip & Partial<Pick<TeamClip, 'statu
       <span className="block space-y-1 p-3">
         <span className="line-clamp-2 block text-sm font-medium text-text-primary">{clip.title}</span>
         {clip.speaker && <span className="block truncate text-xs text-text-secondary">{clip.speaker}</span>}
+        {clip.votes > 0 && (
+          <span className="flex items-center gap-1 text-xs tabular-nums text-text-secondary">
+            <Star className="h-3 w-3 fill-status-warning text-status-warning" aria-hidden />
+            {clip.rating} ({clip.votes})
+          </span>
+        )}
         {clip.transcript && <span className="line-clamp-2 block text-xs text-text-tertiary">{clip.transcript}</span>}
       </span>
     </button>

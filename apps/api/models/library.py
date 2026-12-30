@@ -229,3 +229,25 @@ class LibraryDownload(Base):
         CheckConstraint(_in("status", DOWNLOAD_STATUSES), name="ck_library_downloads_status"),
         CheckConstraint("start_ms >= 0 AND end_ms > start_ms", name="ck_library_downloads_times"),
     )
+
+
+class LibraryRating(Base):
+    """One person's stars for one saved clip: a team member's, or a client's
+    under the name they typed on a link."""
+
+    __tablename__ = "library_ratings"
+
+    id: Mapped[uuid.UUID] = _pk()
+    clip_id: Mapped[uuid.UUID] = _fk("library_clips.id", "CASCADE")
+    #: "user:{id}" or "link:{link id}:{name, casefolded}": one vote each.
+    voter_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    voter_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: The link it came through; NULL for the team, or once the link is deleted.
+    link_id: Mapped[Optional[uuid.UUID]] = _fk("library_links.id", "SET NULL", index=True)
+    stars: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated_at: Mapped[datetime] = _now(onupdate=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("clip_id", "voter_key", name="uq_library_ratings_voter"),
+        CheckConstraint("stars >= 1 AND stars <= 5", name="ck_library_ratings_stars"),
+    )

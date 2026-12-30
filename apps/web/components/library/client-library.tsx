@@ -13,8 +13,9 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ApiError } from '@/lib/api'
 import { clientApi, type BaseClip, type ClientInfo } from '@/lib/library-api'
-import { ClipBrowser } from './clip-browser'
+import { ClipBrowser, type ClipBrowserHandle } from './clip-browser'
 import { ClipDialog, errorText } from './clip-dialog'
+import { ClipRating } from './clip-rating'
 
 type State =
   | { at: 'loading' }
@@ -43,6 +44,20 @@ function remembered(token: string): string | null {
 export function ClientLibrary({ token }: { token: string }) {
   const [state, setState] = React.useState<State>({ at: 'loading' })
   const [clip, setClip] = React.useState<BaseClip | null>(null)
+  const browser = React.useRef<ClipBrowserHandle>(null)
+  // The name stays in this browser, so it is typed once.
+  const [voter, setVoter] = React.useState('')
+  React.useEffect(() => {
+    try {
+      setVoter(localStorage.getItem('ff_library_voter') ?? '')
+    } catch {}
+  }, [])
+  const saveVoter = (name: string) => {
+    setVoter(name)
+    try {
+      localStorage.setItem('ff_library_voter', name)
+    } catch {}
+  }
 
   const refused = React.useCallback((err: unknown) => {
     const status = statusOf(err)
@@ -91,8 +106,9 @@ export function ClientLibrary({ token }: { token: string }) {
         <div className="mx-auto max-w-6xl space-y-6 px-4 py-8 md:px-6">
           <h1 className="text-xl font-semibold text-text-primary">{info.name}</h1>
           <ClipBrowser<BaseClip>
+            ref={browser}
             scope={token}
-            load={(q) => guard(clientApi.clips(token, session, q))}
+            load={(q) => guard(clientApi.clips(token, session, q, voter))}
             onOpen={setClip}
             empty={{ title: 'No clips here yet', description: 'New clips show up here as soon as they are shared.' }}
           />
@@ -107,7 +123,19 @@ export function ClientLibrary({ token }: { token: string }) {
               start: (body) => guard(clientApi.cut(token, session, clip.id, body)),
               poll: (id) => guard(clientApi.getCut(token, session, id)),
             }}
-          />
+          >
+            <ClipRating
+              key={clip.id}
+              clip={clip}
+              voter={{ name: voter, setName: saveVoter }}
+              vote={async (stars, name) => {
+                const next = await guard(clientApi.rate(token, session, clip.id, name, stars))
+                setClip({ ...clip, ...next })
+                browser.current?.reload()
+                return next
+              }}
+            />
+          </ClipDialog>
         )}
       </main>
     )

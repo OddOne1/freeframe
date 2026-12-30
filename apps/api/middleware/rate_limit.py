@@ -329,6 +329,7 @@ def share_work_rate_limit(kind: str):
 LIBRARY_LIMITS = {
     "unlock": (20, 600, 60, 600),
     "render": (60, 3600, 120, 3600),
+    "vote": (300, 3600, 300, 3600),
 }
 
 

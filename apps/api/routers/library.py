@@ -26,7 +26,7 @@ from ..models.snippet import Snippet, SnippetStatus
 from ..models.user import User, UserGlobalRole
 from ..schemas.library import (
     ActivityOut, ClipOut, ClipPatch, ClipsOut, CutIn, CutOut, LinkIn, LinkOut, LinkPatch, ListIn,
-    ListOut, ListPatch, ListRef, SaveIn,
+    ListOut, ListPatch, ListRef, RateIn, RatingOut, SaveIn,
 )
 from ..services import library, library_search
 from ..services.auth_service import hash_password
@@ -161,6 +161,9 @@ def _clips_out(db: Session, items, lists: dict, user: User) -> list:
     projects = {c.project_id for c, _ in items}
     names = dict(db.query(Project.id, Project.name).filter(Project.id.in_(projects)).all()) if projects else {}
     editable = {p for p in projects if library.may_edit(db, user, p)}
+    ids = [c.id for c, _ in items]
+    ratings = library.ratings_of(db, ids)
+    mine = library.my_stars(db, ids, library.user_voter(user))
     return [
         ClipOut(
             id=c.id, project_id=c.project_id, project_name=names.get(c.project_id, ""),
@@ -170,6 +173,8 @@ def _clips_out(db: Session, items, lists: dict, user: User) -> list:
             length_ms=c.length_ms, in_ms=c.in_ms, out_ms=c.out_ms,
             lists=[ListRef(id=i, name=n, kind=k) for i, n, k in lists.get(c.id, [])],
             match=match, can_edit=c.project_id in editable,
+            rating=library.average(ratings.get(c.id)), votes=ratings.get(c.id, (0, 0))[1],
+            my_stars=mine.get(c.id),
             stream_url=proxy_url_for(c.s3_key) if c.s3_key else None,
             thumbnail_url=proxy_url_for(c.thumb_key) if c.thumb_key else None,
             created_at=c.created_at,
@@ -303,6 +308,18 @@ def patch_clip(clip_id: uuid.UUID, body: ClipPatch, db: Session = Depends(get_db
     if body.title is not None or body.topics is not None:
         library_search.warm(library.search_doc(clip))
     return _one_out(db, clip, current_user)
+
+
+@router.put("/clips/{clip_id}/rating", response_model=RatingOut)
+def rate_clip(clip_id: uuid.UUID, body: RateIn, db: Session = Depends(get_db),
+              current_user: User = Depends(get_current_user)):
+    """Every member of the project votes, whatever their role."""
+    clip = _clip(db, clip_id, current_user)
+    voter = library.user_voter(current_user)
+    library.rate(db, clip, voter, current_user.name or current_user.email, body.stars)
+    rating = library.ratings_of(db, [clip.id]).get(clip.id)
+    return RatingOut(rating=library.average(rating), votes=rating[1] if rating else 0,
+                     my_stars=body.stars or None)
 
 
 @router.post("/clips/{clip_id}/retry", response_model=ClipOut)
