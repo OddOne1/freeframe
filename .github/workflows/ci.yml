@@ -293,7 +293,10 @@ jobs:
     # macOS rather than Linux on purpose: the volume list, eject and several
     # e2e checks read /Volumes and call diskutil, which only exist on a Mac.
     name: Mac App Tests
-    runs-on: macos-latest
+    # The Intel image, not macos-latest: GitHub is short of Apple Silicon
+    # runners, and jobs waiting for one are dropped after 15 minutes without
+    # running a single step. The suite does not depend on the CPU type.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     defaults:
       run:
