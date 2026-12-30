@@ -18,12 +18,15 @@ from jwt import InvalidTokenError
 from sqlalchemy import select
 
 from ..config import settings
+from ..models.asset import Asset, AssetVersion, FileType, MediaFile
 from ..models.library import (
     LIBRARY_PREFIX, LibraryClip, LibraryDownload, LibraryLink, LibraryLinkList, LibraryList,
     LibraryListClip,
 )
 from ..models.project import Project, ProjectMember, ProjectRole
-from ..models.snippet import SnippetSpeaker, TranscriptSegment, TranscriptWord
+from ..models.snippet import (
+    Snippet, SnippetSpeaker, SnippetStatus, TranscriptSegment, TranscriptWord,
+)
 from ..models.user import User, UserStatus
 from . import library_search, snippet_export
 from .snippet_detect import join_words
@@ -269,6 +272,101 @@ def speaker_name(db, speaker_id) -> Optional[str]:
     if speaker_id is None:
         return None
     return db.query(SnippetSpeaker.name).filter(SnippetSpeaker.id == speaker_id).scalar()
+
+
+# ── The green tick ──────────────────────────────────────────────────────────
+
+
+def _same_cut(clip: LibraryClip, snippet) -> bool:
+    start = clip.source_start_ms
+    return (start + clip.in_ms, start + clip.out_ms) == (snippet.start_ms, snippet.end_ms)
+
+
+def sync_ticked(db, snippet_id, user_id=None, changed=()) -> list:
+    """Put a ticked (approved) SocialSnippet clip into the library. Commits.
+
+    The library is an archive: nothing here ever takes a copy out again. A
+    ticked clip gets one copy that stands for it; a trim, title or topics
+    saved while it is still ticked (`changed`) are copied over. Returns the
+    copies that now need rendering.
+    """
+    from .sync_role import is_satellite
+
+    # Locked, so a tick and the sweep cannot both make the first copy.
+    snippet = Snippet.visible(db).filter(Snippet.id == snippet_id).with_for_update(of=Snippet).first()
+    if snippet is None or snippet.status != SnippetStatus.approved or is_satellite(db):
+        db.rollback()
+        return []
+    copies = db.query(LibraryClip).filter(LibraryClip.snippet_id == snippet.id).all()
+    now = datetime.now(timezone.utc)
+    media_file = db.query(MediaFile).filter(MediaFile.id == snippet.media_file_id).first()
+    asset = (
+        db.query(Asset).join(AssetVersion, AssetVersion.asset_id == Asset.id)
+        .filter(AssetVersion.id == media_file.version_id).first()
+    ) if media_file else None
+    if asset is None or media_file.file_type == FileType.audio:
+        db.commit()
+        return []
+    follower = next((c for c in copies if c.follows_clip), None)
+    if follower is None:
+        follower = next((c for c in copies if _same_cut(c, snippet)), None)
+        if follower is not None:
+            follower.follows_clip = True
+
+    render = []
+    if follower is None or not _same_cut(follower, snippet):
+        duration = media_file.duration_seconds
+        try:
+            # No trimming room: a client sees exactly what was ticked.
+            start, end, in_ms, out_ms = saved_range(
+                snippet.start_ms, snippet.end_ms, 0,
+                int(duration * 1000) if duration is not None else None)
+        except snippet_export.ExportError:
+            db.commit()
+            return []
+        words = spoken_words(db, media_file.id, start, end)
+        if follower is None:
+            follower = LibraryClip(
+                id=uuid.uuid4(), project_id=asset.project_id, snippet_id=snippet.id,
+                title=(snippet.title or words[:80].strip() or "Untitled clip"),
+                topics=list(snippet.topics or []), created_by=user_id, follows_clip=True,
+                speaker_name=speaker_name(db, snippet.speaker_id),
+                source_name=(asset.name or "")[:255],
+            )
+            db.add(follower)
+        else:
+            # Cuts made from the old file no longer match; they are made again.
+            db.query(LibraryDownload).filter(LibraryDownload.clip_id == follower.id).delete(
+                synchronize_session=False)
+        follower.media_file_id = media_file.id
+        follower.source_start_ms, follower.source_end_ms = start, end
+        follower.in_ms, follower.out_ms = in_ms, out_ms
+        follower.transcript, follower.status, follower.error = words, "rendering", None
+        follower.updated_at = now
+        render.append(follower)
+    if "title" in changed and snippet.title:
+        follower.title = snippet.title
+    if "topics" in changed:
+        follower.topics = list(snippet.topics or [])
+    db.commit()
+    return render
+
+
+def unsynced_ticks(db) -> list:
+    """Ids of ticked clips with no copy following them yet (ticked before the
+    tick saved to the library, or a sync that failed)."""
+    followed = select(LibraryClip.snippet_id).where(
+        LibraryClip.follows_clip.is_(True), LibraryClip.snippet_id.isnot(None))
+    rows = (
+        Snippet.visible(db)
+        .join(MediaFile, MediaFile.id == Snippet.media_file_id)
+        .filter(Snippet.status == SnippetStatus.approved, MediaFile.file_type != FileType.audio,
+                Snippet.id.notin_(followed))
+        .with_entities(Snippet.id)
+        .order_by(Snippet.created_at)
+        .all()
+    )
+    return [r[0] for r in rows]
 
 
 # ── ffmpeg ─────────────────────────────────────────────────────────────────

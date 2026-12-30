@@ -41,10 +41,11 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
-from sqlalchemy import exists, func, literal, or_, select, text, true, tuple_
+from sqlalchemy import and_, exists, func, literal, or_, select, text, true, tuple_
 from sqlalchemy.orm import aliased
 
 from ..models.asset import Asset, AssetType, AssetVersion, MediaFile, ProcessingStatus
+from ..models.library import LibraryClip
 from ..models.snippet import (
     Snippet, SnippetSpeaker, SnippetStatus, TranscriptSegment, TranscriptWord,
     general_transcript_clause,
@@ -165,6 +166,16 @@ def _starts_word(name: str, prefix: str) -> bool:
     return name.startswith(prefix) or any(w.startswith(prefix) for w in name.split())
 
 
+def not_moved_to_library():
+    """Criterion: a ticked clip that has its copy in the clip library has moved
+    there, and the SocialSnippet lists leave it out. Until the copy exists
+    (and for audio-only clips, which the library cannot hold) it stays."""
+    return ~and_(
+        Snippet.status == SnippetStatus.approved,
+        exists().where(LibraryClip.snippet_id == Snippet.id, LibraryClip.follows_clip.is_(True)),
+    )
+
+
 # ── File info, for clip URLs ───────────────────────────────────────────────
 
 
@@ -222,6 +233,7 @@ def _usable_snippets(project_id) -> tuple:
         Snippet.visible_clause(),
         Snippet.media_file_id.in_(project_media_files(project_id)),
         Snippet.status.in_(DEFAULT_STATUSES),
+        not_moved_to_library(),
     )
 
 
@@ -388,7 +400,7 @@ def _matching_snippets(db, project_id, p: SearchParams, terms, speakers,
     if media_file_ids is not None:
         query = query.filter(Snippet.media_file_id.in_(media_file_ids))
     statuses = [SnippetStatus(s) for s in p.statuses] or list(DEFAULT_STATUSES)
-    query = query.filter(Snippet.status.in_(statuses))
+    query = query.filter(Snippet.status.in_(statuses), not_moved_to_library())
     if p.speaker_ids:
         query = query.filter(Snippet.speaker_id.in_(p.speaker_ids))
     if p.sources:

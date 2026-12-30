@@ -86,13 +86,21 @@ def render_library_clip(self, clip_id: str):
                                        tracks, start, end, video),
                 video, end - start,
             )
-            _upload(video, prefix + "clip.mp4", "video/mp4")
+            # Named by range: a slow render of an old trim cannot overwrite a newer one.
+            video_key, thumb_name = prefix + f"clip_{start}_{end}.mp4", f"thumb_{start}_{end}.jpg"
+            _upload(video, video_key, "video/mp4")
             thumb_key = None
             if _thumbnail(video, thumb_at, still):
-                thumb_key = prefix + "thumb.jpg"
+                thumb_key = prefix + thumb_name
                 _upload(still, thumb_key, "image/jpeg")
-            _update(db, LibraryClip, cid, status="ready", error=None, s3_key=prefix + "clip.mp4",
-                    thumb_key=thumb_key, size_bytes=os.path.getsize(video))
+            values = dict(status="ready", error=None, s3_key=video_key, thumb_key=thumb_key,
+                          size_bytes=os.path.getsize(video), updated_at=datetime.now(timezone.utc))
+            # Only if the clip was not trimmed again meanwhile.
+            db.query(LibraryClip).filter(
+                LibraryClip.id == cid, LibraryClip.source_start_ms == start,
+                LibraryClip.source_end_ms == end,
+            ).update(values, synchronize_session=False)
+            db.commit()
         # Deleted while it rendered: the row's own cleanup ran too early.
         if db.query(LibraryClip.id).filter(LibraryClip.id == cid).first() is None:
             _delete_prefix(prefix)
@@ -148,6 +156,31 @@ def delete_library_objects(prefix: str) -> int:
         logger.error("Refusing to delete %r: not one saved clip's folder", prefix)
         return 0
     return _delete_prefix(prefix)
+
+
+#: Copies one sweep starts, so a backlog does not crowd out transcodes.
+TICK_BATCH = 10
+
+
+@celery_app.task(name="sync_library_ticks")
+def sync_library_ticks() -> dict:
+    """Bring ticked clips that are not in the library yet into it."""
+    db = SessionLocal()
+    made = 0
+    try:
+        for snippet_id in library.unsynced_ticks(db):
+            try:
+                for clip in library.sync_ticked(db, snippet_id):
+                    render_library_clip.delay(str(clip.id))
+                    made += 1
+            except Exception:  # noqa: BLE001 — one bad clip must not stop the rest
+                db.rollback()
+                logger.warning("Could not add ticked clip %s", snippet_id, exc_info=True)
+            if made >= TICK_BATCH:
+                break
+        return {"added": made}
+    finally:
+        db.close()
 
 
 @celery_app.task(name="sweep_library_downloads")

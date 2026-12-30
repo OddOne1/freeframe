@@ -240,6 +240,7 @@ celery_app.conf.update(
         "render_library_download": {"queue": "transcoding"},
         "delete_library_objects": {"queue": "transcoding"},
         "sweep_library_downloads": {"queue": "transcoding"},
+        "sync_library_ticks": {"queue": "transcoding"},
         # Server-to-server backup: its own queue and worker (sync_worker,
         # concurrency 1) so a night-long push never holds a transcode slot.
         "apps.api.tasks.sync_tasks.*": {"queue": "sync"},
@@ -382,6 +383,14 @@ celery_app.conf.beat_schedule = {
     },
     # Clip library: rendered cuts older than services/library.DOWNLOAD_KEEP.
     # Asking for the same cut again renders it again.
+    # Clip library: ticked SocialSnippet clips that have no copy yet. A tick
+    # copies at once (routers/snippet.py); this catches the ones ticked before
+    # that, and any that failed to.
+    "sync-library-ticks": {
+        "task": "sync_library_ticks",
+        "schedule": crontab(minute="*/2"),
+        "options": {"expires": 110},
+    },
     "sweep-library-downloads": {
         "task": "sweep_library_downloads",
         "schedule": crontab(minute="10"),

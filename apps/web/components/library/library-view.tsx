@@ -102,7 +102,7 @@ export function LibraryView({ projectId, canEdit }: {
           onOpen={setOpen}
           empty={list
             ? { title: 'This list is empty', description: 'Save a SocialSnippet clip to it, or open a saved clip and tick this list.' }
-            : { title: 'No saved clips yet', description: 'Use the bookmark on a clip in the Clips tab to save it here.' }}
+            : { title: 'No saved clips yet', description: 'Tick a clip in the Clips tab to add it here.' }}
         />
       </div>
 
