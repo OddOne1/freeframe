@@ -753,3 +753,82 @@ def test_the_sweep_drops_old_cuts_and_keeps_clips(db, world, api, lib):
     assert bucket.deleted == ["library/x/old.mp4"]
     assert [r.id for r in db.query(LibraryDownload).all()] == [new]
     assert db.query(LibraryClip).count() == 1 and db.query(LibraryLinkActivity).count() == 3
+
+
+# ── The green tick ──────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def ticks(sent):
+    def record(task, *args, **_kw):
+        sent.append((task.name, *args))
+
+    with patch("apps.api.routers.snippet.send_task_safe", record):
+        yield sent
+
+
+def _patch(api, world, snippet, **body):
+    r = api.as_(world.editor).patch(f"/snippets/{snippet.id}", json=body)
+    assert r.status_code == 200, r.text
+
+
+def _copies(db, snippet):
+    db.expire_all()
+    return db.query(LibraryClip).filter(LibraryClip.snippet_id == snippet.id).all()
+
+
+def _shown(api, user):
+    return [c["id"] for c in api.as_(user).get("/library/clips", params=_in()).json()["items"]]
+
+
+def test_the_tick_adds_the_clip_once_and_exactly_its_range(db, world, api, ticks):
+    _patch(api, world, world.SC, status="approved")
+    _patch(api, world, world.SC, status="approved")
+    [copy] = _copies(db, world.SC)
+    assert ticks == [("render_library_clip", str(copy.id))]
+    assert (copy.source_start_ms, copy.source_end_ms) == (world.SC.start_ms, world.SC.end_ms)
+    assert _shown(api, world.editor) == [str(copy.id)]
+
+
+def _clip_ids(api, world):
+    r = api.as_(world.editor).get(f"/projects/{world.A.id}/snippet/search")
+    assert r.status_code == 200, r.text
+    return [c["id"] for g in r.json()["groups"] for c in g["items"]]
+
+
+def test_a_ticked_clip_moves_off_the_clips_page_and_stays_in_the_library(db, world, api, ticks):
+    assert str(world.SC.id) in _clip_ids(api, world)
+    _patch(api, world, world.SC, status="approved")
+    assert str(world.SC.id) not in _clip_ids(api, world)
+    [copy] = _copies(db, world.SC)
+    _patch(api, world, world.SC, status="suggested")  # an archive keeps it
+    assert _shown(api, world.editor) == [str(copy.id)]
+
+
+def test_a_new_trim_of_a_ticked_clip_renders_its_copy_again(db, world, api, ticks):
+    _patch(api, world, world.SC, status="approved")
+    [copy] = _copies(db, world.SC)
+    _ready(db, str(copy.id))
+    end = world.SC.end_ms - 1000
+    _patch(api, world, world.SC, end_ms=end, title="Shorter")
+    [copy] = _copies(db, world.SC)
+    assert (copy.source_end_ms, copy.status, copy.title) == (end, "rendering", "Shorter")
+    assert len(ticks) == 2
+
+
+def test_clips_ticked_earlier_are_found_and_added_once(db, world, api):
+    db.query(Snippet).filter(Snippet.id == world.SC.id).update({"status": "approved"})
+    db.commit()
+    assert world.SC.id in library.unsynced_ticks(db)
+    assert len(library.sync_ticked(db, world.SC.id)) == 1
+    assert world.SC.id not in library.unsynced_ticks(db)
+
+
+def test_deleting_the_copy_removes_the_tick(db, world, api, ticks):
+    _patch(api, world, world.SC, status="approved")
+    [copy] = _copies(db, world.SC)
+    assert api.as_(world.editor).delete(f"/library/clips/{copy.id}").status_code == 204
+    assert world.SC.id not in library.unsynced_ticks(db)
+    db.expire_all()
+    assert db.get(Snippet, world.SC.id).status.value == "suggested"
+    assert str(world.SC.id) in _clip_ids(api, world)

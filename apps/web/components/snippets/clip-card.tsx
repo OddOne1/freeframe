@@ -480,7 +480,7 @@ export const ClipCard = React.memo(function ClipCard(props: ClipCardProps) {
             onClick={() => change({ status: draft.status === 'approved' ? 'suggested' : 'approved' })}
             aria-pressed={draft.status === 'approved'}
             aria-label={draft.status === 'approved' ? 'Undo approve' : 'Approve'}
-            title={draft.status === 'approved' ? 'Undo approve' : 'Approve'}
+            title={draft.status === 'approved' ? 'Undo approve' : 'Approve and move to the library'}
             className={cn(
               reviewBtn,
               draft.status === 'approved'

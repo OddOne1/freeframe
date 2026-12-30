@@ -5,9 +5,12 @@ worked on; the library is where the good ones go, sorted into lists, and what cl
 
 ## How it works
 
-- **Saving copies.** "Save to library" on a SocialSnippet clip renders that range into a file of its own, with its
-  own title, speaker, topics and words. Editing the clip never changes the saved copy, editing the copy never
-  changes the clip, and the copy survives when the original file is deleted for good.
+- **The green tick moves a clip here.** Approving a SocialSnippet clip renders a copy into the library, and the
+  clip leaves the Clips page. The library is an archive: a clip stays until someone deletes it here, and deleting it
+  puts the clip back on the Clips page, unticked. Clips ticked before this existed are moved by a sweep
+  (`sync_library_ticks`, every 2 minutes, 10 at a time). Audio-only clips cannot be held and stay on the Clips page.
+- **Saving by hand.** "Save to library" (the bookmark) copies a clip that is not ticked; the clip stays where it is.
+  Nothing done in the library changes a clip.
 - **Room for trimming.** A copy holds the clip and, if asked for, up to 30 seconds either side (the dialog offers
   2, 5 or 10). *Everything in the file can be watched, heard and read by a client*, not only the part between the
   in and out points.

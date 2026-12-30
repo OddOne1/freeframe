@@ -50,7 +50,7 @@ from ..models.snippet import (
     Snippet, SnippetHiddenAsset, SnippetJob, SnippetJobStatus, SnippetSpeaker, SnippetStatus,
     SnippetTrackSpeaker, TranscriptSegment, general_stage_clause, general_transcript_clause,
 )
-from . import snippet_admin
+from . import snippet_admin, snippet_search
 from .search import LIKE_ESCAPE, like_contains
 from .snippet_transcribe import folder_in_scope
 
@@ -292,7 +292,8 @@ def list_files(db, project_id, source_folder_id, q: Optional[str], page: int,
         for mf_id, n in (
             db.query(Snippet.media_file_id, func.count(Snippet.id))
             .filter(Snippet.media_file_id.in_(mf_ids), Snippet.live_clause(),
-                    Snippet.status != SnippetStatus.rejected)
+                    Snippet.status != SnippetStatus.rejected,
+                    snippet_search.not_moved_to_library())
             .group_by(Snippet.media_file_id)
             .all()
         ):

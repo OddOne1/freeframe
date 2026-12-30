@@ -106,6 +106,11 @@ class LibraryClip(Base):
     created_by: Mapped[Optional[uuid.UUID]] = _fk("users.id", "SET NULL")
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now(onupdate=func.now())
+    #: This copy was made by the clip's green tick. While the clip stays ticked
+    #: it has moved here: the SocialSnippet clip lists leave it out.
+    follows_clip: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
 
     __table_args__ = (
         CheckConstraint(_in("status", CLIP_STATUSES), name="ck_library_clips_status"),

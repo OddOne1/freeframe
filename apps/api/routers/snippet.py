@@ -63,7 +63,9 @@ from ..schemas.snippet import (
     SnippetStatusLiteral, SpeakerIn, SpeakerOut, SuggestOut, TrackOut, TrackSpeakerIn,
     TrackSpeakerOut, TranscriptOut,
 )
-from ..services import snippet_admin, snippet_files, snippet_search
+from ..services import library, library_search, snippet_admin, snippet_files, snippet_search
+from ..tasks.celery_app import send_task_safe
+from ..tasks.library_tasks import render_library_clip
 from ..services.permissions import (
     folder_chain_is_live, get_project_member, is_project_owner_or_superadmin,
     require_project_role,
@@ -799,6 +801,18 @@ def _clean_topics(raw) -> list:
     return out
 
 
+def _sync_library(db: Session, snippet_id: uuid.UUID, user_id: uuid.UUID, changed) -> None:
+    """The green tick puts a clip in the library. The clip's own change is
+    already saved; if this fails, the sweep tries again."""
+    try:
+        for copy in library.sync_ticked(db, snippet_id, user_id, changed):
+            library_search.warm(library.search_doc(copy))
+            send_task_safe(render_library_clip, str(copy.id))
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.warning("Could not update the library for clip %s", snippet_id, exc_info=True)
+
+
 @router.patch("/snippets/{snippet_id}", response_model=Clip)
 def patch_snippet(
     snippet_id: uuid.UUID,
@@ -872,6 +886,8 @@ def patch_snippet(
     if edited:
         snippet.user_edited_at = datetime.now(timezone.utc)
     db.commit()
+    db.refresh(snippet)
+    _sync_library(db, snippet.id, current_user.id, given)
     db.refresh(snippet)
 
     files = snippet_search.file_infos(db, [snippet.media_file_id])

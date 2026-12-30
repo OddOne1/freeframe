@@ -22,7 +22,7 @@ from ..models.library import (
     LibraryListClip,
 )
 from ..models.project import Project, ProjectRole
-from ..models.snippet import Snippet
+from ..models.snippet import Snippet, SnippetStatus
 from ..models.user import User, UserGlobalRole
 from ..schemas.library import (
     ActivityOut, ClipOut, ClipPatch, ClipsOut, CutIn, CutOut, LinkIn, LinkOut, LinkPatch, ListIn,
@@ -326,6 +326,11 @@ def delete_clip(clip_id: uuid.UUID, db: Session = Depends(get_db),
     """The saved copy only. The SocialSnippet clip and the source stay."""
     clip = _clip(db, clip_id, current_user, edit=True)
     prefix = library.clip_prefix(clip)
+    # Deleted from the library means unticked, or the tick would bring it back.
+    if clip.follows_clip and clip.snippet_id:
+        snippet = db.query(Snippet).filter(Snippet.id == clip.snippet_id).first()
+        if snippet is not None and snippet.status == SnippetStatus.approved:
+            snippet.status = SnippetStatus.suggested
     db.delete(clip)
     db.commit()
     send_task_safe(delete_library_objects, prefix)
