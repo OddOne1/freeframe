@@ -347,18 +347,44 @@ async function main() {
 
     console.log("\n8. Right-click fallback exists for both assignment and cascading");
     await cdp.eval(`deviceFor = () => null; clearAll(); extraFolders = ${JSON.stringify([source, destA, destB])}; render(); true`);
-    const box = await cdp.centerOf(sel(destA));
-    await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: box.x, y: box.y, button: "right", buttons: 2, clickCount: 1 });
-    await sleep(80);
+    // A right-click is not necessarily handled by the time CDP acknowledges
+    // the press, so wait for the menu itself instead of a fixed pause. The
+    // line printed for each click says what was under the pointer and how
+    // long the menu took, so a failure on a CI machine can be explained.
+    await cdp.eval(`window.__ctx = 0; addEventListener("contextmenu", () => window.__ctx++, true); true`);
+    const rightClick = async (selector) => {
+      const at = await cdp.centerOf(selector);
+      const before = await cdp.eval("window.__ctx");
+      const started = Date.now();
+      await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: at.x, y: at.y, button: "right", buttons: 2, clickCount: 1 });
+      let state;
+      do {
+        state = await cdp.eval(`(() => {
+          const hit = document.elementFromPoint(${at.x}, ${at.y});
+          return {
+            open: document.getElementById("menu").style.display === "block",
+            events: window.__ctx - ${before},
+            onTile: Boolean(hit && hit.closest(${JSON.stringify(selector)})),
+            hit: hit ? hit.tagName + "#" + hit.id + "." + hit.className : null,
+            at: "${at.x},${at.y}",
+            window: innerWidth + "x" + innerHeight,
+            visibility: document.visibilityState,
+          };
+        })()`);
+        if (state.open) break;
+        await sleep(50);
+      } while (Date.now() - started < 5000);
+      console.log(`      right-click: ${JSON.stringify({ ...state, ms: Date.now() - started })}`);
+    };
+
+    await rightClick(sel(destA));
     const menuItems = await cdp.eval(`[...document.querySelectorAll('#menu button')].map(b => b.textContent.trim())`);
     check(menuItems.includes("Set as Source"), "context menu offers Set as Source", menuItems.join(" | "));
     check(menuItems.includes("Set as Destination"), "context menu offers Set as Destination");
 
     // With a destination already present, the menu must offer Cascade from…
     await cdp.eval(`closeMenu(); addDest(${JSON.stringify(destA)}, null); true`);
-    const box2 = await cdp.centerOf(sel(destB));
-    await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: box2.x, y: box2.y, button: "right", buttons: 2, clickCount: 1 });
-    await sleep(80);
+    await rightClick(sel(destB));
     const label = await cdp.eval(`[...document.querySelectorAll('#menu .label')].map(l => l.textContent.trim()).join(',')`);
     check(label.includes("Cascade from"), "context menu offers Cascade from… once a destination exists", label);
 
