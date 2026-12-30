@@ -287,12 +287,49 @@ jobs:
         run: pnpm test
 
   # ─── Mac app ──────────────────────────────────────────────────────────────────
+  # Mac runners are often unavailable, so the Mac job only runs when a change
+  # can affect the Mac app. The list is what apps/desktop and its tests read:
+  # if they start reading another file outside apps/desktop, add it here.
+  # Anything uncertain (manual run, no previous commit, failed diff) runs it.
+  mac-changes:
+    name: Mac App Changes
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.diff.outputs.run }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          run=true
+          case "$EVENT" in
+            # HEAD is the PR merged into its base, so HEAD^1 is the base.
+            pull_request) base='HEAD^1' ;;
+            push) base="$BEFORE" ;;
+            *) base='' ;;
+          esac
+          if [ -n "$base" ] && files=$(git diff --name-only --no-renames "$base" HEAD); then
+            if ! grep -qE '^(apps/desktop/|packages/design-tokens/|apps/web/public/logo\.svg$|apps/web/lib/auth\.ts$|\.github/workflows/ci\.yml$)' <<<"$files"; then
+              run=false
+            fi
+          fi
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+
   desktop-test:
     # The Mac app's own suite (apps/desktop `pnpm test`): unit tests plus the
     # e2e scripts that boot a real Electron window and drive it over CDP.
     # macOS rather than Linux on purpose: the volume list, eject and several
     # e2e checks read /Volumes and call diskutil, which only exist on a Mac.
     name: Mac App Tests
+    needs: mac-changes
+    # A skipped job passes the run. `!= 'false'` so that a broken check above
+    # runs the tests instead of silently skipping them.
+    if: ${{ !cancelled() && needs.mac-changes.outputs.run != 'false' }}
     # The Intel image, not macos-latest: GitHub is short of Apple Silicon
     # runners, and jobs waiting for one are dropped after 15 minutes without
     # running a single step. The suite does not depend on the CPU type.
